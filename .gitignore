@@ -1,0 +1,34 @@
+# Secrets and local config
+.env
+.env.*
+!.env.example
+.mcp.json
+.claude/settings.local.json
+
+# Source filings: never commit PDFs
+data/raw/
+*.pdf
+*.PDF
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+
+# Tool caches
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node (UI comes later in web/)
+node_modules/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
