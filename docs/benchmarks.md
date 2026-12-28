@@ -28,6 +28,11 @@ the environment.
 | 1-383 | accurate | 4 | 20 | 4.06 | 2,725 MB | 0 | 491 | 4.7 s |
 
 - Seconds per page leaves out model load, which includes importing docling.
+- Failed pages: the first version of the parser could not see a failed page, because docling
+  returns it as an empty one, so its counter proved nothing. The zeros were checked again from
+  the saved results. A failed page has no content, and in the 40-page runs every page has some.
+  In the full run only page 1 has none; it has no text in the PDF, and docling reported no error
+  when it was parsed again with the corrected parser.
 - Peak is the kernel's highest RAM figure for the child plus its swap. No run used swap.
 - The full run took 1,554 s. Memory after each window stayed between 1,805 and 2,247 MB.
 - The lowest memory left on the machine was 6,797 MB in the 40-page runs and 7,419 MB in the
@@ -88,6 +93,10 @@ A second rule found 4 more wrong numbers, so at least 125 of 9,793 are wrong (1.
   cell at all.
 - **Rotated pages:** 81 of the 383 pages are stored with a 90 degree rotation. docling's boxes are
   on the page as shown; pdfium's text boxes are on the unrotated page.
+- **Repeated text:** docling returned 257 text blocks on 12 pages that repeat the table cells
+  under them, 96 of them on page 123. The parser now drops them. Counted by applying its rule to
+  the saved full run; a new run of pages 121-140 dropped 132, on pages 123 and 132.
+- **Boxes outside the page:** none in the full run, with 1 point of tolerance.
 - **Overlapping cells:** 14 of 491 tables have two cells that cover the same position.
 - **Dropped words:** in the full run docling logged 46 dropped words in 19 tables.
 

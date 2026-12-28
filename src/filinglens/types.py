@@ -50,9 +50,11 @@ class ParsedPage:
     width_pt: float
     height_pt: float
     blocks: tuple[TextBlock | TableBlock, ...]  # in reading order
+    dropped_repeats: int  # text blocks left out because a table's cells already hold them
+    flags: tuple[str, ...]  # image_table: docling found a table here but no rows in it
 
 
 @dataclass(frozen=True, slots=True)
 class ParsedDocument:
     pages: tuple[ParsedPage, ...]
-    failed_pages: tuple[int, ...]  # requested, but docling returned no page
+    failed_pages: tuple[int, ...]  # requested but not parsed; these are not in pages

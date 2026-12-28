@@ -3,3 +3,7 @@
 
 class ManifestError(Exception):
     """The manifest, or a PDF it names, cannot be used."""
+
+
+class UnreadablePdfError(Exception):
+    """Not a PDF, damaged or encrypted. Permanent: a retry gives the same result."""

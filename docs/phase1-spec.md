@@ -183,6 +183,14 @@ Parsing
 - page_no is the 1-based PDF page index, not the printed number.
 - Every page gets a row, even if parsing failed (flag parse_failed). Fail the
   document if more than 5% of pages failed.
+- A page failed if docling reports an error for it, does not list it as processed, or
+  returns nothing for it although the PDF's text layer has text there. docling puts failed
+  pages back into its document as empty pages, so an empty page alone proves nothing. A
+  page without text in the PDF is not a failure.
+- A file that pdfium or docling cannot open raises UnreadablePdfError, a permanent error.
+  If docling stops on a readable file, the error is not permanent.
+- docling joins a paragraph that continues on another page, and converts the box of every
+  part with the height of the page where it starts. Undo it with that height.
 - If no library can read a page's size, flag it parse_failed and store null for both
   width_pt and height_pt; never invent a size. Such a page stores empty text if none
   could be read, and has no tables or chunks, because its boxes cannot be checked.
@@ -192,6 +200,9 @@ Page text
   place, one row per line, cells separated by TAB.
 - raw_text = text layer read with pypdfium2, independent of docling layout.
 - Remove NUL characters before computing any offset.
+- Drop a text block only if it lies inside a table's box and the cells under it hold all
+  its words, counting repeats. docling returns such text twice when a picture covers the
+  table. Count the dropped blocks per page.
 - Running headers and footers stay out of text, but use raw_text when looking
   for "Consolidated", "Standalone" and units.
 
@@ -200,7 +211,10 @@ Quality checks
   header and footer text together, counting repeats. Null if raw_text has no
   numbers. Headers and footers are included because text leaves them out on
   purpose; comparing with text alone would flag good pages.
-- Page flags: low_text, parse_failed, numeric_loss (recall < 0.95), ocr_used.
+- Page flags: low_text, parse_failed, numeric_loss (recall < 0.95), ocr_used, image_table
+  (docling found a table but no rows in it, as in a scanned table with OCR off). Such a
+  table is not stored, because n_rows and n_cols must be above 0, and the document does
+  not fail.
 - Table flags: no_header, window_edge, possible_continuation, ragged_grid,
   missing_cell_bbox (a cell with a number has no bounding box), and those of section 14:
   dropped_words, dropped_number, misplaced_number, unchecked_numbers, merged_values,
@@ -470,6 +484,9 @@ Each rule is stated in the section named; this list records why.
 - docling-core is a direct dependency (2): parsing.py imports it, the same reason as
   pypdfium2.
 - The slow test with real models and its CI job move from step 4 to step 5 (8, 9).
+- Failed pages, unreadable files, repeated table text, tables without rows and paragraphs
+  across pages of different heights have rules (5): the step 4 code review showed that
+  docling hides each of these cases.
 - The checks in section 14 are approved (5, 6, 9, 14), with three changes by the owner: a
   number no rule can judge is unchecked, not correct; a table that lost heading or label
   words is flagged, because its metric may be wrong; and the rules must be tested on

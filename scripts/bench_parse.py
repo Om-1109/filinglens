@@ -115,11 +115,26 @@ def run(
         "pages_parsed": len(pages),
         "failed_pages": failed,
         "tables": len(found),
+        "dropped_repeats": sum(page.dropped_repeats for page in pages),
+        "image_table_pages": [page.page_no for page in pages if "image_table" in page.flags],
+        "pages_with_a_box_outside": [page.page_no for page in pages if box_outside(page)],
         "killed": killed,
         "exit_code": child.exitcode,
         "windows": windows,
     }
     return result, pages
+
+
+def box_outside(page: ParsedPage) -> bool:
+    """Whether a text, table or cell box leaves the page by more than 1 point."""
+    boxes = [block.bbox for block in page.blocks]
+    for block in page.blocks:
+        if isinstance(block, TableBlock):
+            boxes += [cell.bbox for cell in block.cells if cell.bbox is not None]
+    return any(
+        min(box.l, box.t) < -1 or box.r > page.width_pt + 1 or box.b > page.height_pt + 1
+        for box in boxes
+    )
 
 
 def parse(
