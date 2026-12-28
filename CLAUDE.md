@@ -1,43 +1,50 @@
 # FilingLens: notes for coding agents
 
-Cited Q&A over Indian listed companies' filings. **Current phase: ingestion only.**
-No LLM API calls, retrieval, FastAPI or UI in this phase. The full plan is in
-docs/plans/weeks5-6.md.
+Cited Q&A over Indian listed companies' filings. **Current phase: 1, ingestion only.**
+No search, LLM calls, FastAPI or UI in this phase. The one source of truth is
+[docs/phase1-spec.md](docs/phase1-spec.md): read the sections for the step you are on.
+Section 9 lists the steps, section 13 the approved changes.
 
 ## Commands
 - `make install`: `uv sync --locked`
-- `make check`: ruff lint + format check, mypy --strict, fast tests (what CI runs)
-- `make test-slow`: real docling + bge model tests
-- `make db-up` / `make db-down`: local Postgres 16 + pgvector via Docker Compose
-- Add dependencies with `uv add` (dev: `uv add --dev`). Never hand-edit versions.
+- `make check`: ruff lint + format check, mypy --strict, unit + integration tests (as in CI)
+- `make test-slow`: slow tests (real docling + bge)
+- `make db-up` / `make db-down`: local Postgres 17 + pgvector on 127.0.0.1:5433
+- Add dependencies with `uv add` (dev: `uv add --dev`), in the step that first uses them.
 
-## Workflow rules
-- One milestone per branch and PR. Stop after each milestone for review.
-- Conventional Commits. No placeholder messages.
-- Never commit secrets, .env, PDFs or anything under data/raw/.
-- Check current library docs (especially docling) before using an API. Do not guess.
-- Never write or suggest eval questions. evals/questions.jsonl belongs to the owner.
+## Working rules
+- Build ONE step of section 9 at a time, each on its own branch. Do not start a step until
+  the owner has approved the previous one.
+- After each step: run its verify command, show the real output, explain the step in at most
+  6 simple bullets, list limitations, then STOP.
+- Never commit, push, merge or open a PR unless asked. Conventional Commits.
+- Never claim something works unless you ran it. Never invent benchmark numbers.
+- Never write or suggest eval questions or answers, and never write findings in
+  docs/problem.md. The owner does both.
+- Check the installed library's source or official docs before using an API you are unsure
+  about. If a library behaves differently from the spec, stop and say so.
+- Stop and ask in every case listed in section 12 (schema change, new dependency, weakened
+  test, anything destructive).
+- Use built-in Claude Code tools only: no plugins, skills, custom agents or MCP servers,
+  except /plan, /code-review and /security-review.
+- Do not reread large files without a reason.
+- Never stop or change containers or volumes that belong to other projects.
+- Never commit secrets, .env, PDFs, or data/pdfs, data/cache and data/verification.
 - Test fixtures use clearly fake companies and data.
 
-## Invariants (do not break)
-- `page_no` is the physical PDF page, starting at 1, not the printed page number.
-- For every chunk: `page.text[char_start:char_end] == chunk.text`. A chunk never crosses a page.
-- A chunk is at most 512 bge tokens, counting special tokens and any heading. The heading is
-  stored separately from text.
+## Invariants (do not break; details in sections 4 and 5)
+- `page_no` is the 1-based PDF page index, not the printed page number.
+- For every chunk: `page.text[char_start:char_end] == chunk.content`. A chunk never crosses a page.
+- Embedded text (prefix + content) is at most 450 bge tokens, special tokens included.
 - Remove NUL characters from page text before computing offsets.
 - Money and table values are `NUMERIC` / `Decimal`, never float. Always keep `raw_value`.
-- Never guess a unit, currency, basis or period. Unknown means NULL or `unknown`.
-- `period_end` from the manifest is the source of truth. Never derive it from fiscal_year.
-- The bge query instruction is for queries only, never for passages.
-- Parse and embed outside the DB transaction, then write a document in ONE transaction.
-- Skip if sha256 and pipeline_version both match. Otherwise replace that document's content.
+- Never guess a unit or basis. Unknown means NULL or `unknown`. "-" is never zero.
+- `period_end` comes from the manifest. Never derive it from fiscal_year.
+- No instruction prefix on embedded passages.
+- Parse and embed with no transaction open, then write a document in ONE transaction.
+- Skip a document only when its stored `index_fingerprint` matches.
 - Permanent errors fail a job at once. Only temporary errors are retried.
-
-## Stack
-Python 3.12, uv, Pydantic v2, pydantic-settings, SQLAlchemy 2, Alembic, docling,
-sentence-transformers (BAAI/bge-small-en-v1.5), Typer, ruff, mypy --strict, pytest,
-Testcontainers, GitHub Actions, Postgres 16 + pgvector. PyTorch is CPU-only, from the
-`pytorch-cpu` index in pyproject.toml.
+- Run one worker at a time on an 11 GB machine. The parse child must exit with its parent.
 
 ## Settings
-All environment variables use the `FILINGLENS_` prefix (see .env.example).
+App settings use the `FILINGLENS_` prefix (see .env.example).

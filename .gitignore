@@ -5,8 +5,10 @@
 .mcp.json
 .claude/settings.local.json
 
-# Source filings: never commit PDFs
-data/raw/
+# Source filings and anything derived from them. data/manifest.csv IS committed.
+data/pdfs/
+data/cache/
+data/verification/
 *.pdf
 *.PDF
 
