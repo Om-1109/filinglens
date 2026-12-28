@@ -11,7 +11,8 @@ quote, and says "not found" rather than guessing. It is an open-source
 project; correctness and measured quality come first.
 
 Later phases (do NOT build): 2 search and cited answers, 3 reranking and evals,
-4 agent and promise tracker, 5 UI.
+4 agent and promise tracker, 5 UI. Phase 5 must escape source_url when showing it as a
+link: the manifest check accepts any printable characters after http(s)://.
 Phase 1 delivers: manifest, parsing, tables, chunks, embeddings, storage,
 worker, CLI, eval format and validator, docs, CI.
 Forbidden in Phase 1: search queries, BM25, HNSW, tsvector, FastAPI, LLM calls,
@@ -21,7 +22,7 @@ auth, UI, caching of answers, tables not listed in section 4.
 Python 3.12, uv with committed lockfile, Pydantic v2, pydantic-settings,
 SQLAlchemy 2, Alembic, psycopg 3, pgvector, docling, sentence-transformers,
 CPU-only torch and torchvision through an explicit uv index
-(https://download.pytorch.org/whl/cpu), pypdfium2. PostgreSQL 17 with pgvector,
+(https://download.pytorch.org/whl/cpu), docling-core, pypdfium2. PostgreSQL 17 with pgvector,
 image pgvector/pgvector:0.8.7-pg17 in both compose and tests.
 torch and torchvision must be DIRECT dependencies: uv applies the index pin only
 to direct ones, and otherwise resolves the CUDA build. Add each library in the
@@ -133,6 +134,8 @@ Identity
   is an error. A revised filing is a new doc_key with supersedes set.
 - Same sha256 under two doc_keys is allowed with a warning.
 - PDF path is always data/pdfs/{doc_key}.pdf. Never read a path from the CSV.
+- Hash the PDF again when parsing it, and fail the job on a mismatch: the file may have
+  changed after manifest check.
 - Removing a manifest line never deletes data. Report it as orphaned.
 
 Fingerprints (sha256 of canonical JSON, computed, never typed by hand)
@@ -151,17 +154,18 @@ Parsing
 - Pin every docling model to a commit hash. In docling 2.159.2 the layout model
   defaults to branch "main" and the table model to a hard-coded tag (v2.3.0), so
   download each model at its hash and point docling's artifacts_path there.
-- Parse fixed page windows with docling page_range. Start at 20 pages; step 4
-  decides the final value. Save each window atomically (temp file, then rename)
-  under data/cache/. A retry resumes at the first missing window.
+- Settings, chosen by the owner after step 4: ACCURATE tables, 4 threads, 20-page
+  windows, OCR off, 6144 MB limit. docs/benchmarks.md has the measurements.
+- Parse fixed page windows with docling page_range. Save each window atomically (temp
+  file, then rename) under data/cache/. A retry resumes at the first missing window.
 - Verify that page numbers in later windows are original PDF page numbers.
 - The parent loop renews the lease, checks a per-window timeout, and reads the
   child's memory from /proc. It kills the child on timeout or memory limit.
 - Child memory = VmRSS + VmSwap. RSS alone looks small once pages are swapped out.
 - Memory limit: FILINGLENS_PARSE_MEMORY_LIMIT_MB, default 6144. Budget for an 11 GB
   machine (10.7 usable): child 6, Postgres 1, worker with bge 1, system and Docker
-  1.5, spare 1.2. These are estimates until step 4 (child, Postgres, system) and
-  step 8 (worker) measure them.
+  1.5, spare 1.2. Step 4 measured a child peak of 2.7 GB on a 383-page report; the
+  worker is an estimate until step 8 measures it.
 - The child exits when its parent dies, even on kill -9. Otherwise it keeps running
   and holds its memory.
 - OCR is OFF unless the manifest enables it for that document.
@@ -198,7 +202,9 @@ Quality checks
   purpose; comparing with text alone would flag good pages.
 - Page flags: low_text, parse_failed, numeric_loss (recall < 0.95), ocr_used.
 - Table flags: no_header, window_edge, possible_continuation, ragged_grid,
-  missing_cell_bbox (a cell with a number has no bounding box).
+  missing_cell_bbox (a cell with a number has no bounding box), and those of section 14:
+  dropped_words, dropped_number, misplaced_number, unchecked_numbers, merged_values,
+  overlapping_cells, signature_block.
 - Do not merge tables across pages. Only flag them.
 - Docling has no implemented table confidence score, so do not rely on one.
 
@@ -262,10 +268,12 @@ Worker
 
 ## 6. CLI
 filinglens manifest check [--write-hashes]  (fills empty hashes only)
-filinglens ingest [--company SYMBOL] [--retry-failed]  (sync, enqueue, drain)
+filinglens ingest [--company SYMBOL] [--retry-failed]  (manifest check, sync, enqueue,
+                          drain; stops before sync if the check reports any error)
 filinglens worker        (drain the queue only)
 filinglens stats         (per company + totals: documents, pages, chunks, tables,
-                          values, failed jobs, flag counts, unknown-basis tables)
+                          values, unchecked numbers, failed jobs, flag counts,
+                          unknown-basis tables)
 filinglens sample-tables --seed N  (40 tables: 2 per company, one of them the
                           consolidated P&L if found; page image + values to
                           data/verification/)
@@ -309,7 +317,8 @@ Tests
   token rejected; poison PDF isolation; graceful shutdown;
   kill -9 of the worker also ends its parse child.
 - slow: real docling and bge on small PDFs generated with reportlab, including
-  corrupt, encrypted, blank and two-window files.
+  corrupt, encrypted, blank and two-window files. The first one and its CI job come in
+  step 5.
 - CI on every PR: lockfile check, ruff check, ruff format --check, mypy strict,
   unit + integration, separate slow job with cached models. Minimal permissions.
 
@@ -355,16 +364,21 @@ the command cannot hide a failure.
   Verify: uv run python scripts/bench_parse.py data/pdfs/<doc_key>.pdf
           && uv run pytest
 5 Child-process parsing, cache, quality checks, bounding box validation. Confirm when
-  docling really leaves a table cell without a box.
+  docling really leaves a table cell without a box. Hash the PDF again when parsing it:
+  it may change after manifest check. Add the first slow test (real docling models on a
+  small made-up PDF) and its CI job with cached models. Build the step 5 checks of
+  section 14.
   Verify: uv run pytest -k "parsing or quality" && uv run pytest
 6 Numbers and tables, cell validation. A table's title, basis and unit may come after the
   table in the extracted text (seen on infy-ar-fy2026 PDF pages 285-286). Use position on
-  the page, not text order.
+  the page, not text order. Build the step 6 checks of section 14, then test them once on
+  a report from another company, which the owner supplies.
   Verify: uv run pytest -k "numbers or tables" && uv run pytest
 7 Chunking. Verify: uv run pytest -k chunking && uv run pytest
 8 Embeddings, pipeline, atomic storage.
   Verify: uv run pytest -k "pipeline or embedding" && uv run pytest
-9 Worker, ingest, stats, sample-tables. Run 3 pilot companies twice.
+9 Worker, ingest, stats, sample-tables. Run 3 pilot companies twice. ingest stops if
+  manifest check reports any error: never sync rows whose PDF failed.
   Verify: uv run filinglens ingest && uv run filinglens stats && uv run pytest
 10 Eval format + validator.
   Verify: uv run filinglens validate-evals && uv run pytest
@@ -445,3 +459,70 @@ Each rule is stated in the section named; this list records why.
   pages of its consolidated statements.
 - Step 6 finds a table's title, basis and unit by position on the page (9): on
   infy-ar-fy2026 PDF pages 285-286 they come after the table in the extracted text.
+- The PDF is hashed again at parse time (5, 9): it may change after manifest check, and the
+  stored pages would then belong to another file.
+- ingest stops if manifest check reports any error (6, 9): check still returns the rows whose
+  PDF failed, so syncing them would store a filing that cannot be used.
+- Phase 5 must escape source_url (1): the check allows quotes and angle brackets in it.
+- Parse settings are ACCURATE tables, 4 threads, 20-page windows, OCR off and a 6 GB limit
+  (5): on 1,658 numbers fast got 118 wrong and accurate 37; 8 threads and 10-page windows
+  were not faster.
+- docling-core is a direct dependency (2): parsing.py imports it, the same reason as
+  pypdfium2.
+- The slow test with real models and its CI job move from step 4 to step 5 (8, 9).
+- The checks in section 14 are approved (5, 6, 9, 14), with three changes by the owner: a
+  number no rule can judge is unchecked, not correct; a table that lost heading or label
+  words is flagged, because its metric may be wrong; and the rules must be tested on
+  another company's report, because they were tuned on infy-ar-fy2026.
+
+## 14. CHECKS FOR STEPS 5 AND 6 (APPROVED 2026-12-28, NOT BUILT YET)
+The counts come from one report, infy-ar-fy2026
+(docs/benchmarks.md). None needs a schema change: flags is a text array without a
+fixed list, and value_kind already has unparsed. No check moves or repairs a number.
+
+Step 5, words and positions
+- Rotated pages: 81 of 383 pages are stored turned by 90 degrees. Turn pdfium's word boxes
+  to the page as shown before comparing them with docling's boxes; the checks below depend
+  on it. Test 90, 180 and 270 degrees with made-up PDFs, because only 90 was seen.
+- Dropped words: compare the words printed inside each table's box with the words in its
+  cells and in the text blocks over it. If any is missing, flag the table dropped_words.
+  This includes words lost from a heading or label: the table's metric may then be wrong.
+  If a missing word has a digit, add dropped_number too. The words stay in raw_text.
+  Seen: 46 words in 19 tables.
+
+Step 6, tables and numbers
+- Misplaced numbers: a number passes only if all of these hold. Otherwise flag the table
+  misplaced_number and store that value as unparsed, with its raw_value.
+  1. The label printed on its line is in the same table row.
+  2. Its row's label does not start below it on the page, unless that label spans rows.
+  3. The year printed above it is the year in its column header.
+  4. Its cell is not marked as a column header.
+- Unchecked numbers: a number with no label on its line and none in its row cannot be
+  judged by rule 1 or 2. It is unchecked, not correct, and no output may call it correct.
+  Keep its value, flag the table unchecked_numbers, and save the count per document in the
+  job's metrics, which stats adds up. Seen: 788 of 9,793.
+- Two numbers in one cell: flag merged_values and store the cell as unparsed. A header cell
+  with two years printed side by side counts too, because the year of its values is then
+  unknown. Skip tables of contents and cells of running text: they caused 6 of the 8 false
+  alarms. The other 2 are headings that join a meeting number and its date, so do not flag
+  a header cell for anything but two years.
+- Overlapping cells: flag overlapping_cells. If only header cells overlap, join their text
+  from top to bottom. If a cell with a number overlaps another, store it as unparsed.
+  Seen: 14 tables, header cells only.
+- Signature blocks: if a table has "DIN" or "Membership No." beside a job title, and no
+  amounts, flag signature_block and write no table_values. Seen: 11 blocks; the words alone
+  also matched 2 normal tables, so test the "no amounts" part on both. Treat docling's
+  document_index (table of contents, 2 seen) the same way.
+
+Test on a second report (step 6)
+- The rules were tuned on infy-ar-fy2026, so its results do not show that they are reliable.
+- Finish the rules first, then run them unchanged on an annual report from another company.
+  Compare what they flag, and a sample of what they do not flag, with the page images.
+- Report the results in their own section of docs/benchmarks.md, never mixed with infy's:
+  wrong numbers caught, wrong numbers missed, correct tables flagged, numbers unchecked.
+- Do not tune the rules on that report before its results are written down. If they change
+  afterwards, it no longer counts as an independent test.
+- Until then, do not call the rules reliable anywhere.
+
+Not covered: a header whose words are all kept but joined to the wrong column, such as
+"Amortized" on PDF page 313. The overlap flag happened to catch that one.
