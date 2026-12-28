@@ -25,8 +25,8 @@ dev = [
 requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
 
-# CPU-only PyTorch, locally and in CI. torch itself is added in M4 (docling /
-# sentence-transformers pull it in); this pins where it is resolved from.
+# CPU-only PyTorch, locally and in CI. uv applies [tool.uv.sources] to direct dependencies
+# only, so step 4 must add torch and torchvision directly or the CUDA build is resolved.
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"

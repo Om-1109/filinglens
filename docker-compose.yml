@@ -2,16 +2,17 @@ name: filinglens
 
 services:
   db:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:0.8.7-pg17  # keep in step with tests/integration/conftest.py
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-filinglens}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-filinglens}
       POSTGRES_DB: ${POSTGRES_DB:-filinglens}
     ports:
       # Bound to localhost only: this is a dev database.
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+      # 5433, not 5432, so it can run beside another local Postgres.
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata17:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 2s
@@ -19,4 +20,5 @@ services:
       retries: 30
 
 volumes:
-  pgdata:
+  # One volume per Postgres major version: 17 cannot read a 16 data directory.
+  pgdata17:

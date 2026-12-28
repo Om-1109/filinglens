@@ -1,4 +1,4 @@
-"""Fixtures for tests against a real Postgres 16 + pgvector (Testcontainers).
+"""Fixtures for tests against a real Postgres 17 + pgvector (Testcontainers).
 
 Every test in this directory is marked `db` and needs Docker. One container is started per
 session; the schema is migrated once with Alembic, and each test runs inside a transaction
@@ -15,7 +15,7 @@ from dbutil import Rows, alembic_config
 from sqlalchemy import Connection, Engine, MetaData, Table, create_engine
 from testcontainers.community.postgres import PostgresContainer
 
-PG_IMAGE = "pgvector/pgvector:pg16"  # same image as docker-compose.yml
+PG_IMAGE = "pgvector/pgvector:0.8.7-pg17"  # same image as docker-compose.yml
 _DB_DIR = Path(__file__).parent
 
 
