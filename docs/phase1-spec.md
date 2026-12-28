@@ -35,12 +35,15 @@ stack cannot.
 ## 3. ARCHITECTURE
 Modular monolith under src/filinglens:
 cli.py, config.py (settings, logging, fingerprints), errors.py, types.py,
-manifest.py, parsing.py, quality.py, numbers.py, tables.py, chunking.py,
-embedding.py, pipeline.py, worker.py, reports.py, evalset.py,
+manifest.py, pdftext.py, parsing.py, safe_parsing.py, quality.py, numbers.py, tables.py,
+chunking.py, embedding.py, pipeline.py, worker.py, reports.py, evalset.py,
 db/models.py, db/session.py.
 
 - Only parsing.py imports docling. It converts output to frozen dataclasses in
   types.py: ParsedDocument, ParsedPage, TextBlock, TableBlock.
+- pdftext.py reads the PDF's own text and words with pdfium. safe_parsing.py runs the
+  child process, its limits and the window cache. It does not import docling, which only
+  the child needs: importing it takes 384 MB, against 37 MB without it.
 - quality, numbers, tables and chunking are pure functions: no DB, no files.
 - pipeline.py receives the parser and embedder as plain callables.
 - No repository classes, service layer, DI framework or plugin system.
@@ -127,6 +130,8 @@ Manifest
 - supersedes holds the doc_key of the filing this one replaces, or is empty.
 - Reject a symbol that appears with two different names or two different sectors.
 - Reject a symbol that is not uppercase. The database does not check this.
+- Reject ocr_enabled = true with an error that OCR is not supported yet, until OCR is built.
+  The column stays, and must never be ignored.
 - PDFs are saved by hand in a browser. The project never downloads filings.
 
 Identity
@@ -143,7 +148,9 @@ Fingerprints (sha256 of canonical JSON, computed, never typed by hand)
   (layout and table structure), parse options, window size, OCR flag,
   PARSE_CODE_VERSION. For OCR documents, also the OCR engine, its backend and the
   identity of its model files: commit hash, or sha256 of each file if there is none.
-  Cache key together with the file sha256.
+  Cache key together with the file sha256. It also holds the versions of docling-core,
+  docling-ibm-models, docling-parse, opencv-python-headless, pypdfium2, torch, torchvision and
+  transformers, which read the PDF or run the models.
 - index_fingerprint: parse_fingerprint, table and chunk settings, embedding model
   name + revision, INDEX_CODE_VERSION.
 - Skip a document when its stored index_fingerprint matches. A second ingest run
@@ -158,6 +165,9 @@ Parsing
   windows, OCR off, 6144 MB limit. docs/benchmarks.md has the measurements.
 - Parse fixed page windows with docling page_range. Save each window atomically (temp
   file, then rename) under data/cache/. A retry resumes at the first missing window.
+- A cache file starts with the sha256 of its content. A file that is cut off, changed or
+  holds other pages is ignored and its window is parsed again.
+- Hash the PDF at the start and again after each window, before saving that window.
 - Verify that page numbers in later windows are original PDF page numbers.
 - The parent loop renews the lease, checks a per-window timeout, and reads the
   child's memory from /proc. It kills the child on timeout or memory limit.
@@ -166,34 +176,48 @@ Parsing
   machine (10.7 usable): child 6, Postgres 1, worker with bge 1, system and Docker
   1.5, spare 1.2. Step 4 measured a child peak of 2.7 GB on a 383-page report; the
   worker is an estimate until step 8 measures it.
+- Other limits, all settings: 900 s without a finished window, 200 MB, 2,000 pages.
+- The first download of the models (about 500 MB) is not timed, because its speed depends on
+  the network. A stopped download goes on in the same folder at the next try.
 - The child exits when its parent dies, even on kill -9. Otherwise it keeps running
   and holds its memory.
-- OCR is OFF unless the manifest enables it for that document.
-- The OCR engine is RapidOCR with its torch backend, named explicitly, never docling's
-  automatic choice. Its model files must also be in artifacts_path: once that path is
-  set, docling does not download them and raises FileNotFoundError.
+- OCR is DEFERRED and always off. manifest check rejects ocr_enabled = true until then.
+  - Reason: the planned engine, RapidOCR with its torch backend, does not work with the
+    locked versions (docling 2.159.2, rapidocr 3.10.1, torch 2.16.0). torch refuses to load
+    RapidOCR's three model files, because they are in an old file format.
+  - Alternative: RapidOCR with its onnxruntime backend. It needs onnxruntime as a new
+    dependency, so the owner's approval, and it is not tested here.
+  - Whichever is built: name the engine and backend explicitly, never docling's automatic
+    choice, and put its model files in artifacts_path. Once that path is set, docling does
+    not download them and raises FileNotFoundError.
 - Carry the last heading across windows. Flag tables touching a window edge.
 - Convert every bounding box to top-left origin, PDF points. Check each box's
   own origin; do not assume text and table boxes match.
 - A bounding box is {"l": left, "t": top, "r": right, "b": bottom}: numbers in PDF
   points, top-left origin. l < r, t < b, and the box lies within the page (width_pt,
   height_pt) with 1 point of tolerance on each side.
+- If a text block or table breaks this rule, the page is parse_failed: leaving the block
+  out would hide the loss. If only a cell breaks it, the cell is kept with a null bbox.
 - Validate every bounding box against this rule in code (step 5). The database only
   checks that a table's bbox is an object and that a chunk's bboxes is an array.
 - page_no is the 1-based PDF page index, not the printed number.
 - Every page gets a row, even if parsing failed (flag parse_failed). Fail the
-  document if more than 5% of pages failed.
+  document if more than 5% of pages failed. That error is temporary: a retry parses only
+  the windows with a failed page again.
 - A page failed if docling reports an error for it, does not list it as processed, or
-  returns nothing for it although the PDF's text layer has text there. docling puts failed
-  pages back into its document as empty pages, so an empty page alone proves nothing. A
-  page without text in the PDF is not a failure.
+  returns nothing for it although the PDF's text layer has text there or cannot be read.
+  docling puts failed pages back into its document as empty pages, so an empty page alone
+  proves nothing. A blank page that both libraries can read is not a failure.
 - A file that pdfium or docling cannot open raises UnreadablePdfError, a permanent error.
+  So does a file in which the two count a different number of pages: docling skips a page
+  object it cannot find and numbers every later page one too low, without an error.
   If docling stops on a readable file, the error is not permanent.
 - docling joins a paragraph that continues on another page, and converts the box of every
   part with the height of the page where it starts. Undo it with that height.
-- If no library can read a page's size, flag it parse_failed and store null for both
-  width_pt and height_pt; never invent a size. Such a page stores empty text if none
-  could be read, and has no tables or chunks, because its boxes cannot be checked.
+- If docling gives no usable page size (finite and above 0), flag the page parse_failed and
+  store null for both width_pt and height_pt; never invent a size. pdfium's size is not used
+  instead: pdfium makes up 612 x 792 if it cannot read one. Such a page stores empty text if
+  none could be read, and has no tables or chunks, because its boxes cannot be checked.
 
 Page text
 - text = body blocks in reading order joined by newlines. Tables are rendered in
@@ -207,14 +231,21 @@ Page text
   for "Consolidated", "Standalone" and units.
 
 Quality checks
-- numeric_recall = share of numeric tokens in raw_text also present in the body,
-  header and footer text together, counting repeats. Null if raw_text has no
-  numbers. Headers and footers are included because text leaves them out on
-  purpose; comparing with text alone would flag good pages.
-- Page flags: low_text, parse_failed, numeric_loss (recall < 0.95), ocr_used, image_table
-  (docling found a table but no rows in it, as in a scanned table with OCR off). Such a
-  table is not stored, because n_rows and n_cols must be above 0, and the document does
-  not fail.
+- numeric_recall = share of numeric tokens in raw_text also present in the body, header and
+  footer text together, counting repeats. Null if raw_text has no numbers. Headers and
+  footers are included because text leaves them out on purpose; comparing with text alone
+  would flag good pages.
+- A number is left out of numeric_recall only if its position is known and outside the visible
+  page, such as in a printer's file name. One with an invalid position counts. raw_text itself
+  stays the full text layer. pdfium can join a page number to the text after it ("214" and
+  "2." become "2142."), so numbers are read from its words, which are split by position.
+- low_text: docling returned fewer than 50 characters, spaces not counted.
+- window_edge: the table is the last body block of a window's last page, or the first of a
+  window's first page. The document's own start and end do not count.
+- Page flags: low_text, parse_failed, numeric_loss (recall < 0.95), ocr_used (deferred
+  with OCR), image_table (docling found a table but no rows in it, as in a scanned table
+  with OCR off). Such a table is not stored, because n_rows and n_cols must be above 0, and
+  the document does not fail.
 - Table flags: no_header, window_edge, possible_continuation, ragged_grid,
   missing_cell_bbox (a cell with a number has no bounding box), and those of section 14:
   dropped_words, dropped_number, misplaced_number, unchecked_numbers, merged_values,
@@ -227,8 +258,11 @@ Tables and numbers
 - Validate the shape of every cell, its bbox included, in code (step 6). The database
   only checks that cells is an array.
 - A cell's bbox may be null. If docling gives no box for a cell, keep the cell and store
-  null; never invent a box. To locate that number on the page, fall back to the table's
-  bbox. If a cell with a number has no box, add the table flag missing_cell_bbox.
+  null; never invent a box. In docling 2.159.2 this does not happen for the tables we store:
+  its table model gives every cell a box. Only a table without rows gets a cell without one,
+  and such a table is not stored (image_table). To locate that number on the page, fall
+  back to the table's bbox. If a cell with a number has no box, add the table flag
+  missing_cell_bbox.
 - Accept 1,23,456.78 and 1,234,567.89, currency symbols, (123) as negative, and
   percentages. Reject bad grouping such as 1,2,34 as unparsed.
 - "-" is dash with null value, never zero. NA / N.A. / Nil is not_available.
@@ -491,8 +525,16 @@ Each rule is stated in the section named; this list records why.
   number no rule can judge is unchecked, not correct; a table that lost heading or label
   words is flagged, because its metric may be wrong; and the rules must be tested on
   another company's report, because they were tuned on infy-ar-fy2026.
+- OCR is deferred, and ocr_enabled = true is an error (5): torch 2.16 refuses the RapidOCR
+  model files, and no filing needs OCR yet. If the flag were ignored, a scanned filing would
+  be stored almost empty without a warning.
+- pdftext.py and safe_parsing.py are added to the module list (3): the parent process would
+  otherwise have to import docling.
+- Limits of 900 s per window, 200 MB and 2,000 pages, and low_text below 50 characters (5).
+- The 5% rule also holds for short documents (5): under 20 pages, one failed page fails the
+  document.
 
-## 14. CHECKS FOR STEPS 5 AND 6 (APPROVED 2026-12-28, NOT BUILT YET)
+## 14. CHECKS FOR STEPS 5 AND 6 (APPROVED 2026-12-28; STEP 5 PART BUILT)
 The counts come from one report, infy-ar-fy2026
 (docs/benchmarks.md). None needs a schema change: flags is a text array without a
 fixed list, and value_kind already has unparsed. No check moves or repairs a number.
@@ -505,7 +547,12 @@ Step 5, words and positions
   cells and in the text blocks over it. If any is missing, flag the table dropped_words.
   This includes words lost from a heading or label: the table's metric may then be wrong.
   If a missing word has a digit, add dropped_number too. The words stay in raw_text.
-  Seen: 46 words in 19 tables.
+  Each word docling returned accounts for one printed word, whole words only, so "1,500" does
+  not excuse a lost "500". Words that the two libraries only split differently are matched.
+  Seen: 46 words in 19 tables, counted by docling's matcher. The check flags 20 tables for 36
+  words, 10 of them for a number. It leaves out marks without a letter or digit, and words that
+  docling put in another cell of the table or in a text block over it. One flag is a false
+  alarm (page 132): pdfium cannot read the "fi" of "Process-specific".
 
 Step 6, tables and numbers
 - Misplaced numbers: a number passes only if all of these hold. Otherwise flag the table

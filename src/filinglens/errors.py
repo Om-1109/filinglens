@@ -5,5 +5,37 @@ class ManifestError(Exception):
     """The manifest, or a PDF it names, cannot be used."""
 
 
-class UnreadablePdfError(Exception):
-    """Not a PDF, damaged or encrypted. Permanent: a retry gives the same result."""
+class PermanentError(Exception):
+    """A retry gives the same result, so the job fails at once."""
+
+
+class UnreadablePdfError(PermanentError):
+    """Not a PDF, damaged or encrypted."""
+
+
+class PdfChangedError(PermanentError):
+    """The PDF is not the file the manifest names."""
+
+
+class OverLimitError(PermanentError):
+    """The PDF is larger or longer than the settings allow."""
+
+
+class TemporaryError(Exception):
+    """A retry may succeed. Windows that are already parsed are not parsed again."""
+
+
+class ParseCrashedError(TemporaryError):
+    """docling or its process stopped on a file that can be read."""
+
+
+class ParseTimeoutError(TemporaryError):
+    """One window of pages took too long."""
+
+
+class ParseMemoryError(TemporaryError):
+    """The parse process used too much memory."""
+
+
+class TooManyFailedPagesError(TemporaryError):
+    """More than 5% of the pages could not be parsed."""

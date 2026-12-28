@@ -55,6 +55,13 @@ def _clean_text(value: str) -> str:
     return value
 
 
+def _ocr_is_off(value: bool) -> bool:
+    # Without this, a scanned filing would be stored almost empty and nobody would be told.
+    if value:
+        raise ValueError("OCR is not supported yet, so this must be false")
+    return value
+
+
 type _DocKey = Annotated[str, _format(_DOC_KEY, _DOC_KEY_RULE)]
 type _Text = Annotated[str, AfterValidator(_clean_text)]
 type _Date = Annotated[date, _format(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", "must be a YYYY-MM-DD date")]
@@ -78,7 +85,9 @@ class ManifestRow(BaseModel):
     sha256: Annotated[str, _format(r"[0-9a-f]{64}", "must be 64 lowercase hex digits")] | None = (
         None
     )
-    ocr_enabled: Annotated[bool, _format("true|false", "must be true or false")]
+    ocr_enabled: Annotated[
+        bool, _format("true|false", "must be true or false"), AfterValidator(_ocr_is_off)
+    ]
     supersedes: _DocKey | None = None
 
     @model_validator(mode="after")

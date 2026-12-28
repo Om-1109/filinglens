@@ -61,8 +61,8 @@ def test_first_sync_adds_companies_and_documents(conn: Connection) -> None:
             published_on="2024-07-15",
             source_url="https://example.com/sham.pdf",
             sha256="c" * 64,
-            ocr_enabled="true",
-        ),
+            # The manifest rejects true until OCR exists, but sync must still copy the column.
+        ).model_copy(update={"ocr_enabled": True}),
     )
 
     assert orphaned == []

@@ -25,6 +25,7 @@ filinglens = "filinglens.cli:main"
 dev = [
     "mypy>=2.5.0",
     "pytest>=9.2.0",
+    "reportlab>=5.2.0",
     "ruff>=0.17.8",
     "testcontainers[postgres]>=4.15.0",
 ]
@@ -80,7 +81,7 @@ module = "docling_core.*"  # its packages re-export their types without __all__
 implicit_reexport = true
 
 [[tool.mypy.overrides]]
-module = "pypdfium2"  # has no type information
+module = ["pypdfium2", "reportlab.*"]  # have no type information
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
