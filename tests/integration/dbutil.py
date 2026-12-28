@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,6 @@ NOT_NULL = "23502"
 FOREIGN_KEY = "23503"
 UNIQUE = "23505"
 CHECK = "23514"
-GENERATED_ALWAYS = "428C9"
 DATA_EXCEPTION = "22000"
 
 
@@ -47,19 +47,17 @@ def assert_violates(
     statement: Executable,
     *,
     sqlstate: str,
-    constraint: str | tuple[str, ...] | None = None,
+    constraint: str | None = None,
     column: str | None = None,
 ) -> None:
     """Assert the statement fails with this SQLSTATE and, if given, this exact constraint/column.
 
-    Checking the constraint name proves the intended rule fired, not some other one. A tuple
-    means "any of these" (for rows that break two rules at once; Postgres reports only one).
+    Checking the constraint name proves the intended rule fired, not some other one.
     """
     err = rejected(conn, statement)
     assert err.sqlstate == sqlstate, f"{err.sqlstate}: {err}"
     if constraint is not None:
-        allowed = (constraint,) if isinstance(constraint, str) else constraint
-        assert err.diag.constraint_name in allowed, str(err)
+        assert err.diag.constraint_name == constraint, str(err)
     if column is not None:
         assert err.diag.column_name == column, str(err)
 
@@ -83,42 +81,90 @@ class Rows:
         return int(self.conn.execute(stmt).scalar_one())
 
     def company_values(self, **over: Any) -> dict[str, Any]:
-        return {"ticker": "FAKECO", "name": "Fake Widgets Ltd", "sector": "Widgets"} | over
+        return {"symbol": "FAKECO", "name": "Fake Widgets Ltd", "sector": "Widgets"} | over
 
     def company(self, **over: Any) -> int:
         return self.add("companies", self.company_values(**over))
 
     def document_values(self, company_id: int, **over: Any) -> dict[str, Any]:
         return {
-            "doc_key": "FAKECO-AR-FY2024",
             "company_id": company_id,
+            "doc_key": "fakeco-ar-fy2024",
             "doc_type": "annual_report",
             "fiscal_year": 2024,
-            "quarter": None,
+            "fiscal_quarter": None,
             "period_end": date(2024, 3, 31),
+            "published_on": date(2024, 5, 20),
             "source_url": "https://example.com/fakeco/ar-fy2024.pdf",
-            "file_name": "fakeco_ar_fy2024.pdf",
+            "sha256": "a" * 64,
         } | over
 
     def document(self, company_id: int, **over: Any) -> int:
         return self.add("documents", self.document_values(company_id, **over))
 
     def page_values(self, document_id: int, **over: Any) -> dict[str, Any]:
-        return {"document_id": document_id, "page_no": 1, "text": "Revenue grew strongly."} | over
+        return {
+            "document_id": document_id,
+            "page_no": 1,
+            "text": "Revenue grew strongly.",
+            "raw_text": "Fake Widgets Ltd\nRevenue grew strongly.",
+            "width_pt": 595.0,
+            "height_pt": 842.0,
+        } | over
 
-    def page(self, document_id: int, **over: Any) -> int:
-        return self.add("pages", self.page_values(document_id, **over))
+    def page(self, document_id: int, **over: Any) -> None:
+        self.conn.execute(self.stmt("document_pages", self.page_values(document_id, **over)))
+
+    def table_values(self, document_id: int, **over: Any) -> dict[str, Any]:
+        cell = {
+            "row": 0,
+            "col": 0,
+            "row_span": 1,
+            "col_span": 1,
+            "text": "1,234.50",
+            "is_column_header": False,
+            "is_row_header": False,
+            "bbox": {"l": 10, "t": 10, "r": 60, "b": 20},
+        }
+        return {
+            "document_id": document_id,
+            "page_no": 1,
+            "table_index": 0,
+            "bbox": {"l": 10, "t": 10, "r": 60, "b": 20},
+            "n_rows": 1,
+            "n_cols": 1,
+            "cells": [cell],
+        } | over
+
+    def table(self, document_id: int, **over: Any) -> int:
+        return self.add("extracted_tables", self.table_values(document_id, **over))
+
+    def value_values(self, table_id: int, **over: Any) -> dict[str, Any]:
+        return {
+            "table_id": table_id,
+            "row_index": 1,
+            "col_index": 1,
+            "row_label": "Revenue",
+            "column_header": "FY2024",
+            "raw_value": "1,234.50",
+            "value": Decimal("1234.50"),
+            "value_kind": "number",
+        } | over
+
+    def value(self, table_id: int, **over: Any) -> None:
+        self.conn.execute(self.stmt("table_values", self.value_values(table_id, **over)))
 
     def chunk_values(self, document_id: int, **over: Any) -> dict[str, Any]:
-        text = over.pop("text", "Revenue grew")
+        content = over.pop("content", "Revenue grew")
         return {
             "document_id": document_id,
             "page_no": 1,
             "chunk_index": 0,
-            "heading": None,
-            "text": text,
+            "kind": "text",
+            "content": content,
             "char_start": 0,
-            "char_end": len(text),
+            "char_end": len(content),
+            "bboxes": [{"l": 10, "t": 10, "r": 60, "b": 20}],
             "token_count": 5,
             "embedding": vector(),
         } | over
@@ -126,36 +172,8 @@ class Rows:
     def chunk(self, document_id: int, **over: Any) -> int:
         return self.add("chunks", self.chunk_values(document_id, **over))
 
-    def table_values(self, document_id: int, **over: Any) -> dict[str, Any]:
-        return {
-            "document_id": document_id,
-            "page_no": 1,
-            "table_index": 0,
-            "caption": "Fake results (₹ in crore)",
-            "cells": [["Particulars", "FY2024"], ["Revenue", "1,234.50"]],
-            "char_start": 0,
-            "char_end": 10,
-        } | over
-
-    def table(self, document_id: int, **over: Any) -> int:
-        return self.add("extracted_tables", self.table_values(document_id, **over))
-
-    def table_row_values(self, table_id: int, **over: Any) -> dict[str, Any]:
-        return {
-            "table_id": table_id,
-            "row_index": 1,
-            "column_index": 1,
-            "metric": "Revenue",
-            "period_raw": "FY2024",
-            "raw_value": "1,234.50",
-            "page_no": 1,
-        } | over
-
-    def table_row(self, table_id: int, **over: Any) -> int:
-        return self.add("table_rows", self.table_row_values(table_id, **over))
-
     def job_values(self, document_id: int, **over: Any) -> dict[str, Any]:
-        return {"document_id": document_id} | over
+        return {"document_id": document_id, "index_fingerprint": "fake-fingerprint"} | over
 
     def job(self, document_id: int, **over: Any) -> int:
-        return self.add("ingest_jobs", self.job_values(document_id, **over))
+        return self.add("ingestion_jobs", self.job_values(document_id, **over))
