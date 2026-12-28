@@ -16,6 +16,14 @@ class BBox:
 
 
 @dataclass(frozen=True, slots=True)
+class Word:
+    """One word of the PDF's own text layer, read without docling."""
+
+    text: str
+    bbox: BBox | None  # None if the PDF gives no usable position
+
+
+@dataclass(frozen=True, slots=True)
 class TextBlock:
     label: str  # docling's label, e.g. text, section_header, list_item, page_footer
     text: str
@@ -42,19 +50,27 @@ class TableBlock:
     n_rows: int
     n_cols: int
     cells: tuple[TableCell, ...]
+    flags: tuple[str, ...] = ()  # set by quality.py
 
 
 @dataclass(frozen=True, slots=True)
 class ParsedPage:
     page_no: int
-    width_pt: float
-    height_pt: float
-    blocks: tuple[TextBlock | TableBlock, ...]  # in reading order
+    # The page as shown, after rotation. Both None if docling gave no usable size.
+    width_pt: float | None
+    height_pt: float | None
+    blocks: tuple[TextBlock | TableBlock, ...]  # in reading order; none if parsing failed
+    raw_text: str  # the PDF's own text layer, read without docling
+    words: tuple[Word, ...]  # the words of raw_text
     dropped_repeats: int  # text blocks left out because a table's cells already hold them
-    flags: tuple[str, ...]  # image_table: docling found a table here but no rows in it
+    # parse_failed; image_table: docling found a table but no rows in it
+    flags: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class ParsedDocument:
-    pages: tuple[ParsedPage, ...]
-    failed_pages: tuple[int, ...]  # requested but not parsed; these are not in pages
+    pages: tuple[ParsedPage, ...]  # every page that was asked for, also a failed one
+
+    @property
+    def failed_pages(self) -> tuple[int, ...]:
+        return tuple(page.page_no for page in self.pages if "parse_failed" in page.flags)

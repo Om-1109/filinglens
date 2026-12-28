@@ -21,6 +21,8 @@ from typing import Any
 
 import pypdfium2
 
+from filinglens.config import ParseOptions
+from filinglens.safe_parsing import proc_mb
 from filinglens.types import ParsedPage, TableBlock
 
 OUT_DIR = Path("data/verification")
@@ -62,7 +64,6 @@ def run(
     sender.close()  # so that the end of the child ends the pipe
 
     pages: list[ParsedPage] = []
-    failed: list[int] = []
     windows: list[dict[str, Any]] = []
     load_seconds = peak_mb = 0.0
     lowest_free_mb = float("inf")
@@ -91,7 +92,6 @@ def run(
             continue
         start, end, seconds, document = message
         pages += document.pages
-        failed += document.failed_pages
         windows.append(
             {
                 "pages": f"{start}-{end}",
@@ -108,33 +108,20 @@ def run(
     result = {
         "load_seconds": round(load_seconds, 1),
         "parse_seconds": round(seconds, 1),
-        "seconds_per_page": round(seconds / max(len(pages) + len(failed), 1), 2),
+        "seconds_per_page": round(seconds / max(len(pages), 1), 2),
         "peak_mb": round(peak_mb),
         "machine_lowest_available_mb": round(lowest_free_mb),
         "machine_highest_swap_mb": round(swap_used_mb),
         "pages_parsed": len(pages),
-        "failed_pages": failed,
+        "failed_pages": [page.page_no for page in pages if "parse_failed" in page.flags],
         "tables": len(found),
         "dropped_repeats": sum(page.dropped_repeats for page in pages),
         "image_table_pages": [page.page_no for page in pages if "image_table" in page.flags],
-        "pages_with_a_box_outside": [page.page_no for page in pages if box_outside(page)],
         "killed": killed,
         "exit_code": child.exitcode,
         "windows": windows,
     }
     return result, pages
-
-
-def box_outside(page: ParsedPage) -> bool:
-    """Whether a text, table or cell box leaves the page by more than 1 point."""
-    boxes = [block.bbox for block in page.blocks]
-    for block in page.blocks:
-        if isinstance(block, TableBlock):
-            boxes += [cell.bbox for cell in block.cells if cell.bbox is not None]
-    return any(
-        min(box.l, box.t) < -1 or box.r > page.width_pt + 1 or box.b > page.height_pt + 1
-        for box in boxes
-    )
 
 
 def parse(
@@ -146,23 +133,13 @@ def parse(
     start = time.perf_counter()
     from filinglens.parsing import DoclingParser, local_models
 
-    parser = DoclingParser(local_models(), table_mode=tables, threads=threads)
+    parser = DoclingParser(local_models(), ParseOptions(table_mode=tables, threads=threads))
     sender.send(time.perf_counter() - start)
     for page_no in range(first, last + 1, window):
         end = min(page_no + window - 1, last)
         start = time.perf_counter()
         document = parser.parse(pdf, page_no, end)
         sender.send((page_no, end, time.perf_counter() - start, document))
-
-
-def proc_mb(path: Path) -> dict[str, float]:
-    """The "Name:  123 kB" lines of a /proc file, in MB. Empty once the process is gone."""
-    try:
-        lines = path.read_text().splitlines()
-    except (FileNotFoundError, ProcessLookupError):
-        return {}
-    fields = (line.split() for line in lines if line.endswith(" kB"))
-    return {name.rstrip(":"): int(value) / 1024 for name, value, _ in fields}
 
 
 if __name__ == "__main__":

@@ -39,3 +39,27 @@ jobs:
 
       - name: Unit and integration tests
         run: uv run pytest -m "not slow"
+
+  slow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      # config.py pins the models by commit, and their folder is named after the commits. So a
+      # cache from an older config.py is safe to restore: a changed pin is downloaded again.
+      - uses: actions/cache@v6
+        with:
+          path: data/cache/models
+          key: models-${{ hashFiles('src/filinglens/config.py') }}
+          restore-keys: models-
+
+      - name: Install
+        run: uv sync --locked
+
+      - name: Slow tests with real models
+        run: uv run pytest -m slow

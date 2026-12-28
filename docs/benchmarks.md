@@ -143,5 +143,59 @@ another year. For 13 the year is unclear, because 2026 and 2025 share one cell: 
 
 ### Estimate for 18,000 pages
 
-At 4.06 seconds per page: 20.3 hours, plus about 5 seconds of model load per document. This
-assumes that other reports look like this one; only one report was measured.
+At 4.06 seconds per page: 20.3 hours, plus about 5 seconds of model load per document. At the
+3.40 seconds of the step 5 run below: 17.0 hours. This assumes that other reports look like this
+one; only one report was measured.
+
+## Safe parsing (step 5, 2026-12-28)
+
+All 383 pages of infy-ar-fy2026 through `parse_document`, on the same machine and with the same
+settings and models as above. The parent was stopped with `kill -9` partway, then started again.
+
+| | Step 5, both tries | Step 4 full run |
+|---|---|---|
+| Total time | 1,342 s (256 + 1,086) | 1,558 s |
+| Seconds per page, without model load | 3.40 | 4.06 |
+| Model load | 2.3 s and 2.5 s | 4.7 s |
+| Peak RAM + swap of the child | 2,689 MB | 2,725 MB |
+| Failed pages | 0 | 0 |
+| Tables | 491 | 491 |
+
+- The total includes about 30 s of work on the sixth window that the kill threw away. Why this
+  run was faster was not examined.
+- No swap was used. The parent used at most 132 MB. The lowest memory left on the machine was
+  7,336 MB.
+- The slowest window took 116 s (pages 221-240). The limit is 900 s.
+
+### Kill and resume
+
+- The parent was killed 30 s after the fifth window (pages 81-100) was saved. The child was gone
+  0.01 s later, and no temporary file was left.
+- The second try started at page 101. The five saved windows kept the same content and time stamp.
+
+### Compared with the step 4 full run
+
+- The same: all 383 pages and their sizes, 491 tables, 21,859 cells (text, place in the table,
+  header marks and boxes) and 6,827 text blocks.
+- 257 text blocks on 12 pages are gone. These are the repeats of table text described above,
+  which the parser has dropped since the step 4 review.
+- Table boxes moved by at most 0.0002 points.
+
+### Flags
+
+| Flag | Count | Where (PDF page) |
+|---|---|---|
+| dropped_words | 20 tables, 36 words | 132, 167, 213, 237, 240, 251, 257, 258 (3), 259, 273, 302, 303, 314, 339, 340 (2), 341 (2) |
+| dropped_number | 10 of these tables | 251, 257, 258 (3), 259, 340 (2), 341 (2) |
+| window_edge | 5 tables | 100, 141, 180, 181, 340 |
+| low_text | 2 pages | 1, 383 |
+| numeric_loss | 0 pages | |
+
+- Every dropped number is the "31," of "March 31," in a column heading, as in step 4.
+- The flag on page 132 is a false alarm: pdfium cannot read the "fi" of "Process-specific".
+- 381 pages have numbers. numeric_recall is 1 on 372 of them, and the lowest is 0.959 (page 258).
+- To test the dropped-word rule, 1,400 numbers were deleted from table cells one at a time: 700
+  that stand alone in their cell and 700 beside other words. The rule noticed all 1,400. This
+  covers lost numbers only, not numbers in the wrong cell.
+
+OpenCV was added to the parse fingerprint after this run. That does not change what is parsed.

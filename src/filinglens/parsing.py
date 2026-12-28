@@ -1,13 +1,12 @@
 """PDF pages to the dataclasses in types.py. The only module that imports docling."""
 
 import logging
+import math
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from typing import Literal
 
-import pypdfium2
 from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
 from docling.datamodel.backend_options import ThreadedDoclingParseBackendOptions
 from docling.datamodel.base_models import ConversionStatus, InputFormat
@@ -28,15 +27,14 @@ from docling_core.types.doc import (
     TextItem,
 )
 
-from filinglens.errors import UnreadablePdfError
+from filinglens.config import LAYOUT_MODEL, TABLE_MODEL, ParseOptions
+from filinglens.errors import ParseCrashedError, UnreadablePdfError
+from filinglens.pdftext import PdfPage, clean_text, page_count, read_pages
+from filinglens.quality import is_outside, is_valid_box
 from filinglens.types import BBox, ParsedDocument, ParsedPage, TableBlock, TableCell, TextBlock
 
 _log = logging.getLogger(__name__)
 
-# Hugging Face repository and commit. By itself docling takes the layout model from branch
-# "main" and the table model from tag v2.3.0, and both can move.
-LAYOUT_MODEL = ("docling-project/docling-layout-heron", "8f39ad3c0b4c58e9c2d2c84a38465abf757272d8")
-TABLE_MODEL = ("docling-project/docling-models", "fc0f2d45e2218ea24bce5045f58a389aed16dc23")
 MODELS_DIR = Path("data/cache/models")
 
 
@@ -48,35 +46,30 @@ def local_models(models_dir: Path = MODELS_DIR) -> Path:
     models = (LAYOUT_MODEL, TABLE_MODEL)
     folder = models_dir / "-".join(commit[:8] for _, commit in models)
     if not folder.exists():
-        models_dir.mkdir(parents=True, exist_ok=True)
-        # Rename at the end: an interrupted download must not look complete.
-        with TemporaryDirectory(dir=models_dir) as temp:
-            complete = Path(temp) / "complete"
-            for repo, commit in models:
-                download_hf_model(
-                    repo, revision=commit, local_dir=complete / repo.replace("/", "--")
-                )
-            complete.rename(folder)
+        # Rename at the end: an interrupted download must not look complete. The name is always
+        # the same, so that the next try goes on with it and leaves nothing behind.
+        partial = folder.with_name(f"{folder.name}.partial")
+        for repo, commit in models:
+            download_hf_model(repo, revision=commit, local_dir=partial / repo.replace("/", "--"))
+        partial.rename(folder)
     return folder
 
 
 class DoclingParser:
     """Loads the models once, then parses one window of pages per call. OCR is off."""
 
-    def __init__(
-        self, models: Path, *, table_mode: Literal["accurate", "fast"], threads: int
-    ) -> None:
+    def __init__(self, models: Path, options: ParseOptions) -> None:
         pipeline = PdfPipelineOptions(
             # With this set, docling reads models only from this folder and never downloads.
             artifacts_path=models,
             accelerator_options=AcceleratorOptions(
-                device=AcceleratorDevice.CPU, num_threads=threads
+                device=AcceleratorDevice.CPU, num_threads=options.threads
             ),
             do_ocr=False,
-            table_structure_options=TableStructureOptions(mode=TableFormerMode(table_mode)),
+            table_structure_options=TableStructureOptions(mode=TableFormerMode(options.table_mode)),
         )
         # The PDF reader has its own thread setting, which does not follow num_threads.
-        backend = ThreadedDoclingParseBackendOptions(parser_threads=threads)
+        backend = ThreadedDoclingParseBackendOptions(parser_threads=options.threads)
         self._converter = DocumentConverter(
             allowed_formats=[InputFormat.PDF],
             format_options={
@@ -87,50 +80,85 @@ class DoclingParser:
 
     def parse(self, pdf: Path, first_page: int, last_page: int) -> ParsedDocument:
         """Raise UnreadablePdfError if the file can never be parsed."""
-        try:
-            pypdfium2.PdfDocument(pdf).close()
-        except pypdfium2.PdfiumError as error:
-            raise UnreadablePdfError(f"{pdf.name}: not a readable PDF: {error}") from error
+        pdf_pages = read_pages(pdf, first_page, last_page)
         result = self._converter.convert(
             pdf, raises_on_error=False, page_range=(first_page, last_page)
         )
-        requested = range(first_page, last_page + 1)
-        parsed = to_parsed_document(result.document, requested, _failed_pages(result, requested))
-        return _fail_lost_pages(parsed, pdf)
+        failed = _failed_pages(result, range(first_page, last_page + 1))
+        # docling skips a page object it cannot find, and numbers all later pages one too low.
+        expected = page_count(pdf)
+        if result.input.page_count != expected:
+            raise UnreadablePdfError(
+                f"{pdf.name}: damaged: docling finds {result.input.page_count} pages and pdfium"
+                f" {expected}, so page numbers would be wrong"
+            )
+        return to_parsed_document(result.document, pdf_pages, failed)
 
 
 def _failed_pages(result: ConversionResult, requested: Iterable[int]) -> set[int]:
     """docling's own failures. It puts failed pages back into the document as empty ones."""
     name = result.input.file.name
     reasons = "; ".join(error.error_message for error in result.errors) or "no reason given"
+    reasons = reasons[:500]
     if not result.input.valid:
         raise UnreadablePdfError(f"{name}: docling cannot read it: {reasons}")
     with_error = {error.page_no for error in result.errors if error.page_no is not None}
     if result.status is ConversionStatus.FAILURE and not with_error:
         # The file is readable, so this may be temporary, such as too little memory.
-        raise RuntimeError(f"{name}: docling stopped: {reasons}")
+        raise ParseCrashedError(f"{name}: docling stopped: {reasons}")
     failed = with_error | (set(requested) - {page.page_no for page in result.pages})
     if failed:
         _log.warning("%s: docling failed on pages %s: %s", name, sorted(failed), reasons)
     return failed
 
 
-def _fail_lost_pages(parsed: ParsedDocument, pdf: Path) -> ParsedDocument:
-    """Fail a page that came back empty, without an error, although the PDF has text on it."""
-    empty = [page.page_no for page in parsed.pages if not page.blocks]
-    with pypdfium2.PdfDocument(pdf) as document:
-        lost = {n for n in empty if document[n - 1].get_textpage().get_text_bounded().strip()}
-    if lost:
-        _log.warning("%s: docling returned nothing for pages %s", pdf.name, sorted(lost))
-    return ParsedDocument(
-        pages=tuple(page for page in parsed.pages if page.page_no not in lost),
-        failed_pages=tuple(sorted(lost.union(parsed.failed_pages))),
-    )
-
-
 def to_parsed_document(
-    document: DoclingDocument, requested: Iterable[int], failed: Collection[int] = ()
+    document: DoclingDocument,
+    pdf_pages: Sequence[PdfPage],
+    failed: Collection[int] = (),
 ) -> ParsedDocument:
+    """Return one page for each of pdf_pages, also for those that docling failed on."""
+    other = document.pages.keys() - {page.page_no for page in pdf_pages}
+    if other:
+        raise ParseCrashedError(f"docling returned pages it was not asked for: {sorted(other)}")
+    blocks, image_tables = _blocks_by_page(document)
+    pages = []
+    for pdf_page in pdf_pages:
+        page_no = pdf_page.page_no
+        size = _usable_size(document, page_no)
+        page = None
+        if size is not None and page_no not in failed:
+            page = _parsed_page(pdf_page, size, blocks[page_no])
+        if page is None:
+            page = ParsedPage(
+                page_no=page_no,
+                width_pt=None if size is None else size[0],
+                height_pt=None if size is None else size[1],
+                blocks=(),
+                raw_text=pdf_page.raw_text or "",
+                words=pdf_page.words,
+                dropped_repeats=0,
+                flags=("parse_failed",),
+            )
+        elif page_no in image_tables:
+            page = replace(page, flags=(*page.flags, "image_table"))
+        pages.append(page)
+    return ParsedDocument(pages=tuple(pages))
+
+
+def _usable_size(document: DoclingDocument, page_no: int) -> tuple[float, float] | None:
+    """docling's size only: pdfium makes one up (612 x 792) if it cannot read it."""
+    if page_no not in document.pages:
+        return None
+    size = document.pages[page_no].size
+    usable = all(math.isfinite(side) and side > 0 for side in (size.width, size.height))
+    return (size.width, size.height) if usable else None
+
+
+def _blocks_by_page(
+    document: DoclingDocument,
+) -> tuple[defaultdict[int, list[TextBlock | TableBlock]], set[int]]:
+    """The blocks of every page in reading order, and the pages with a table without rows."""
     blocks: defaultdict[int, list[TextBlock | TableBlock]] = defaultdict(list)
     image_tables: set[int] = set()
     heights = {page_no: page.size.height for page_no, page in document.pages.items()}
@@ -151,33 +179,58 @@ def to_parsed_document(
                 blocks[prov.page_no].append(
                     TextBlock(
                         label=item.label.value,
-                        text=text,
+                        text=clean_text(text),
                         bbox=_bbox(prov.bbox, height),
                         is_furniture=item.content_layer is ContentLayer.FURNITURE,
                     )
                 )
-    pages = []
-    for page_no, page in sorted(document.pages.items()):
-        if page_no in failed:
-            continue
-        tables = [block for block in blocks[page_no] if isinstance(block, TableBlock)]
-        kept = [
-            block
-            for block in blocks[page_no]
-            if isinstance(block, TableBlock) or not any(_repeats(block, table) for table in tables)
-        ]
-        pages.append(
-            ParsedPage(
-                page_no=page_no,
-                width_pt=page.size.width,
-                height_pt=page.size.height,
-                blocks=tuple(kept),
-                dropped_repeats=len(blocks[page_no]) - len(kept),
-                flags=("image_table",) if page_no in image_tables else (),
-            )
-        )
-    missing = set(requested) - document.pages.keys()
-    return ParsedDocument(pages=tuple(pages), failed_pages=tuple(sorted(missing.union(failed))))
+    return blocks, image_tables
+
+
+def _parsed_page(
+    pdf_page: PdfPage, size: tuple[float, float], blocks: list[TextBlock | TableBlock]
+) -> ParsedPage | None:
+    """None if this page must count as failed."""
+    width, height = size
+    if not blocks and pdf_page.raw_text is None:
+        _log.warning("neither docling nor pdfium can read page %d", pdf_page.page_no)
+        return None
+    if not blocks and any(not is_outside(word.bbox, width, height) for word in pdf_page.words):
+        _log.warning("docling returned nothing for page %d, which has text", pdf_page.page_no)
+        return None
+    if not all(is_valid_box(block.bbox, width, height) for block in blocks):
+        # Without its place a block cannot be cited, and leaving it out would hide the loss.
+        _log.warning("docling returned a box outside page %d", pdf_page.page_no)
+        return None
+    tables = [block for block in blocks if isinstance(block, TableBlock)]
+    kept = tuple(
+        _without_bad_cell_boxes(block, width, height) if isinstance(block, TableBlock) else block
+        for block in blocks
+        if isinstance(block, TableBlock) or not any(_repeats(block, table) for table in tables)
+    )
+    return ParsedPage(
+        page_no=pdf_page.page_no,
+        width_pt=width,
+        height_pt=height,
+        blocks=kept,
+        raw_text=pdf_page.raw_text or "",
+        words=pdf_page.words,
+        dropped_repeats=len(blocks) - len(kept),
+        flags=(),
+    )
+
+
+def _without_bad_cell_boxes(table: TableBlock, width: float, height: float) -> TableBlock:
+    """Keep the cell, as if docling had given it no box: its text is still right."""
+    return replace(
+        table,
+        cells=tuple(
+            cell
+            if cell.bbox is None or is_valid_box(cell.bbox, width, height)
+            else replace(cell, bbox=None)
+            for cell in table.cells
+        ),
+    )
 
 
 def _repeats(block: TextBlock, table: TableBlock) -> bool:
@@ -238,7 +291,7 @@ def _table_block(item: TableItem, page_height: float) -> TableBlock:
                 col=cell.start_col_offset_idx,
                 row_span=cell.row_span,
                 col_span=cell.col_span,
-                text=cell.text,
+                text=clean_text(cell.text),
                 is_column_header=cell.column_header,
                 is_row_header=cell.row_header,
                 bbox=None if cell.bbox is None else _bbox(cell.bbox, page_height),

@@ -91,7 +91,6 @@ def test_valid_manifest(project: Project) -> None:
         fiscal_quarter="1",
         period_end="2024-06-30",
         published_on="2024-07-15",
-        ocr_enabled="true",
     )
     other = project.row("m-and-m-ar-fy2024", symbol="M&M-FAKE", company_name="Fake Motors")
 
@@ -106,7 +105,7 @@ def test_valid_manifest(project: Project) -> None:
     assert result.rows[0].fiscal_quarter is None
     assert result.rows[0].supersedes is None
     assert result.rows[1].fiscal_quarter == 1
-    assert result.rows[1].ocr_enabled is True
+    assert result.rows[1].ocr_enabled is False
 
 
 @pytest.mark.parametrize(
@@ -147,6 +146,7 @@ def test_valid_manifest(project: Project) -> None:
         ({"sha256": "a" * 63}, "sha256: must be 64 lowercase hex"),
         ({"ocr_enabled": ""}, "ocr_enabled: Field required"),
         ({"ocr_enabled": "yes"}, "ocr_enabled: must be true or false"),
+        ({"ocr_enabled": "true"}, "ocr_enabled: OCR is not supported yet"),
         ({"supersedes": "../fakeco"}, "supersedes: must be lowercase"),
     ],
 )
@@ -417,6 +417,21 @@ def test_failure_while_writing_leaves_the_manifest_unchanged(
     assert "No space left on device" in err
     assert in_project.manifest.read_text(encoding="utf-8") == before
     assert in_project.files() == ["manifest.csv"]
+
+
+def test_cli_says_that_ocr_is_not_supported(
+    in_project: Project, capsys: pytest.CaptureFixture[str]
+) -> None:
+    in_project.write(in_project.row(), in_project.row("fakeco-ar-fy2023", ocr_enabled="true"))
+
+    assert main(["manifest", "check"]) == 1
+
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == (
+        "error: line 3: ocr_enabled: OCR is not supported yet, so this must be false, got 'true'\n"
+        "data/manifest.csv: errors: 1\n"
+    )
 
 
 def test_cli_without_a_manifest(in_project: Project, capsys: pytest.CaptureFixture[str]) -> None:
