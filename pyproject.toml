@@ -6,11 +6,16 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20.1",
+    "docling>=2.159.2",
+    "docling-core>=2.110.0",
     "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.10",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
+    "pypdfium2>=5.16.1",
     "sqlalchemy>=2.1.10",
+    "torch>=2.16.0",
+    "torchvision>=0.29.2",
 ]
 
 [project.scripts]
@@ -29,7 +34,7 @@ requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
 
 # CPU-only PyTorch, locally and in CI. uv applies [tool.uv.sources] to direct dependencies
-# only, so step 4 must add torch and torchvision directly or the CUDA build is resolved.
+# only, so torch and torchvision must stay direct or the CUDA build is resolved.
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
@@ -62,12 +67,21 @@ select = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]  # assert is how pytest works
 "src/filinglens/cli.py" = ["T20"]  # printing is its job
+"scripts/**" = ["T20"]
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "scripts"]
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = "docling_core.*"  # its packages re-export their types without __all__
+implicit_reexport = true
+
+[[tool.mypy.overrides]]
+module = "pypdfium2"  # has no type information
+ignore_missing_imports = true
 
 [tool.pydantic-mypy]
 init_forbid_extra = true
