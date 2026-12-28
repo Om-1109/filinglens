@@ -1,8 +1,10 @@
 """`manifest check`, with fake companies and fake PDFs in a temporary directory."""
 
 import csv
+import errno
 import hashlib
 import io
+import os
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +62,10 @@ class Project:
         writer.writerows(row.values() for row in rows)
         self.manifest.write_text(text.getvalue(), encoding="utf-8")
         return text.getvalue()
+
+    def files(self) -> list[str]:
+        """The files in data/, to show that no temporary file is left behind."""
+        return [path.name for path in self.manifest.parent.iterdir() if path.is_file()]
 
     def check(self, *rows: dict[str, str], **options: Any) -> CheckResult:
         self.write(*rows)
@@ -288,9 +294,7 @@ def test_write_hashes_fills_only_empty_hashes(project: Project) -> None:
     assert [error[:7] for error in result.errors] == ["line 3:", "line 4:", "line 5:"]
     assert "sha256 does not match" in result.errors[0]
     assert project.manifest.read_text(encoding="utf-8") == expected
-    assert [path.name for path in project.manifest.parent.iterdir() if path.is_file()] == [
-        "manifest.csv"
-    ]
+    assert project.files() == ["manifest.csv"]
 
 
 def test_write_hashes_does_not_touch_a_complete_manifest(project: Project) -> None:
@@ -364,6 +368,55 @@ def test_cli_reports_errors(in_project: Project, capsys: pytest.CaptureFixture[s
     assert out == ""
     assert err.startswith("error: line 2: symbol: must be uppercase")
     assert err.endswith("data/manifest.csv: errors: 1\n")
+
+
+def test_edit_made_during_hashing_is_kept(
+    in_project: Project, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first, added = in_project.row(sha256=""), in_project.row("fakeco-ar-fy2023")
+    edited = in_project.write(first, added)
+    in_project.write(first)
+    hash_pdf = manifest._hash_pdf
+
+    def edit_then_hash(path: Path) -> str:
+        in_project.manifest.write_text(edited, encoding="utf-8")
+        return hash_pdf(path)
+
+    monkeypatch.setattr(manifest, "_hash_pdf", edit_then_hash)
+
+    assert main(["manifest", "check", "--write-hashes"]) == 1
+
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == (
+        "error: data/manifest.csv was changed while its PDFs were being hashed."
+        " Nothing was written; run the command again\n"
+    )
+    assert in_project.manifest.read_text(encoding="utf-8") == edited
+    assert in_project.files() == ["manifest.csv"]
+
+
+@pytest.mark.parametrize("step", ["fsync", "replace"])
+def test_failure_while_writing_leaves_the_manifest_unchanged(
+    in_project: Project,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    step: str,
+) -> None:
+    before = in_project.write(in_project.row(sha256=""))
+
+    def disk_full(*_: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, step, disk_full)
+
+    assert main(["manifest", "check", "--write-hashes"]) == 1
+
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "No space left on device" in err
+    assert in_project.manifest.read_text(encoding="utf-8") == before
+    assert in_project.files() == ["manifest.csv"]
 
 
 def test_cli_without_a_manifest(in_project: Project, capsys: pytest.CaptureFixture[str]) -> None:

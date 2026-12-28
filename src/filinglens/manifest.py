@@ -5,6 +5,7 @@
 
 import csv
 import hashlib
+import io
 import os
 import re
 from collections import defaultdict
@@ -115,7 +116,11 @@ def check(manifest: Path, pdf_dir: Path, *, write_hashes: bool = False) -> Check
 
     No PDF is opened and nothing is written until every row is valid.
     """
-    records = _read_records(manifest)
+    content = manifest.read_bytes()
+    try:
+        records = _read_records(content)
+    except (UnicodeDecodeError, csv.Error) as exc:
+        raise ManifestError(f"{manifest} is not a valid UTF-8 CSV file: {exc}") from exc
     rows, errors = _parse(records)
     errors += _cross_row_errors(rows)
     if errors:
@@ -144,7 +149,7 @@ def check(manifest: Path, pdf_dir: Path, *, write_hashes: bool = False) -> Check
                 )
         result.rows.append(row)
     if hashes:
-        _write_hashes(manifest, records, hashes)
+        _write_hashes(manifest, content, records, hashes)
         result.filled = [row.doc_key for line, row in rows if line in hashes]
 
     same_hash = defaultdict(list)
@@ -207,14 +212,10 @@ def sync(session: Session, rows: Sequence[ManifestRow]) -> list[str]:
     return sorted(documents.keys() - {row.doc_key for row in rows})
 
 
-def _read_records(manifest: Path) -> _Records:
-    try:
-        # utf-8-sig: Excel puts a byte order mark before the first column name.
-        with manifest.open(encoding="utf-8-sig", newline="") as file:
-            reader = csv.reader(file, strict=True)
-            return [(reader.line_num, fields) for fields in reader]
-    except (UnicodeDecodeError, csv.Error) as exc:
-        raise ManifestError(f"{manifest} is not a valid UTF-8 CSV file: {exc}") from exc
+def _read_records(content: bytes) -> _Records:
+    # utf-8-sig: Excel puts a byte order mark before the first column name.
+    reader = csv.reader(io.StringIO(content.decode("utf-8-sig"), newline=""), strict=True)
+    return [(reader.line_num, fields) for fields in reader]
 
 
 def _parse(records: _Records) -> tuple[_Rows, list[str]]:
@@ -279,14 +280,31 @@ def _hash_pdf(path: Path) -> str:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def _write_hashes(manifest: Path, records: _Records, hashes: dict[int, str]) -> None:
-    """Rewrite the manifest with these sha256 fields, by line number, and no other change."""
+def _write_hashes(
+    manifest: Path, content: bytes, records: _Records, hashes: dict[int, str]
+) -> None:
+    """Rewrite the manifest with these sha256 fields, by line number, and no other change.
+
+    `content` is what `records` was read from. If the file is different by now, nothing is
+    written: someone edited it while the PDFs were being hashed.
+    """
     column = COLUMNS.index("sha256")
     for line, fields in records:
         if line in hashes:
             fields[column] = hashes[line]
     # Write beside it, then rename: a crash cannot leave half a manifest.
-    temp = manifest.with_name(f"{manifest.name}.tmp")
-    with temp.open("w", encoding="utf-8", newline="") as file:
-        csv.writer(file, lineterminator="\n").writerows(fields for _, fields in records)
-    os.replace(temp, manifest)
+    temp = manifest.with_name(f"{manifest.name}.{os.getpid()}.tmp")
+    try:
+        with temp.open("w", encoding="utf-8", newline="") as file:
+            csv.writer(file, lineterminator="\n").writerows(fields for _, fields in records)
+            file.flush()
+            os.fsync(file.fileno())  # the data must be on disk before the rename is
+        # Compared last, to leave the shortest time for another edit.
+        if manifest.read_bytes() != content:
+            raise ManifestError(
+                f"{manifest} was changed while its PDFs were being hashed."
+                " Nothing was written; run the command again"
+            )
+        os.replace(temp, manifest)
+    finally:
+        temp.unlink(missing_ok=True)
