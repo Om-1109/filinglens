@@ -49,7 +49,8 @@ quality -> tables -> chunks -> embeddings -> one short transaction.
 
 ## 4. DATABASE SCHEMA
 bigint identity primary keys unless stated. Name every constraint. Use text +
-CHECK, not ENUM. timestamptz everywhere.
+CHECK, not ENUM. timestamptz everywhere. "Finite" means a CHECK with an upper bound,
+< 'Infinity': Postgres sorts NaN above Infinity, so > 0 alone accepts both.
 Migration 0001 is rewritten in place to this schema in step 2. Once the step 2 PR is
 merged, 0001 is frozen: every later schema change needs a new migration.
 
@@ -69,38 +70,48 @@ indexed_at null; created_at.
   Indexes: (company_id, fiscal_year); (sha256) NOT unique.
 
 document_pages: PK (document_id FK CASCADE, page_no CHECK >= 1); text; raw_text;
-width_pt, height_pt real CHECK > 0; numeric_recall real null CHECK 0-1;
+width_pt, height_pt real null CHECK > 0 and finite; numeric_recall real null CHECK 0-1;
 flags text[] default '{}'.
+  CHECK width_pt and height_pt are both null or both set.
+  CHECK they are null only if flags @> ARRAY['parse_failed']::text[]. Do not use = ANY:
+  it gives null when flags contains a null, and a CHECK lets null pass.
 
 extracted_tables: (document_id, page_no) FK document_pages CASCADE; table_index
-CHECK >= 0; title null; bbox jsonb; n_rows, n_cols CHECK > 0; cells jsonb array;
-unit_raw null; unit_multiplier numeric null CHECK > 0; basis CHECK
+CHECK >= 0; title null; bbox jsonb object; n_rows, n_cols CHECK > 0; cells jsonb array;
+unit_raw null; unit_multiplier numeric null CHECK > 0 and finite; basis CHECK
 (consolidated, standalone, unknown) default unknown; basis_raw null;
 flags text[] default '{}'.
   Unique (document_id, table_index). Index (document_id, page_no).
+  Unique (id, document_id, page_no), only as the target of the chunks foreign key.
   Each cell in cells: row, col, row_span, col_span, text, is_column_header,
-  is_row_header, bbox.
+  is_row_header, bbox (null if docling gives none). bbox is one bounding box object and
+  chunks.bboxes is an array of them; section 5 (Parsing) defines the object.
+  "jsonb object" and "jsonb array" mean a CHECK on jsonb_typeof, which also rejects JSON
+  null. The database checks nothing inside them; code must (section 5).
 
 table_values: PK (table_id FK CASCADE, row_index, col_index), indexes CHECK >= 0;
 row_label; row_path text[] default '{}'; column_header; raw_value; value numeric
 null; value_kind CHECK (number, dash, not_available, reference, unparsed);
 unit_override null.
   CHECK value is set if and only if value_kind = number.
+  CHECK value is finite: > '-Infinity' and < 'Infinity'.
 
 chunks: (document_id, page_no) FK document_pages CASCADE; chunk_index CHECK >= 0;
-kind CHECK (text, table); table_id FK extracted_tables CASCADE null; content;
+kind CHECK (text, table); table_id null; content;
 context_prefix default ''; char_start CHECK >= 0; char_end; bboxes jsonb array;
 token_count CHECK 1-512; embedding vector(384) NOT NULL.
   Unique (document_id, chunk_index). CHECK char_end > char_start.
   CHECK length(content) = char_end - char_start.
   CHECK kind = table if and only if table_id is set.
+  (table_id, document_id, page_no) FK extracted_tables (id, document_id, page_no)
+  CASCADE: a table chunk is on the same page as its table. A null table_id is allowed.
   Indexes: (document_id, page_no); (table_id) where not null.
 
 ingestion_jobs: document_id FK CASCADE; index_fingerprint; status CHECK (queued,
 running, succeeded, failed) default queued; attempts smallint default 0;
 max_attempts smallint default 3 CHECK > 0; run_after default now(); lease_token
 uuid null; lease_expires_at null; error_code null; error_message null; metrics
-jsonb default '{}'; created_at; finished_at null.
+jsonb object default '{}'; created_at; finished_at null.
   CHECK attempts between 0 and max_attempts.
   CHECK lease_token and lease_expires_at are set if and only if running.
   CHECK finished_at is set if and only if succeeded or failed.
@@ -114,6 +125,7 @@ Manifest
   published_on, source_url, sha256, ocr_enabled, supersedes.
 - supersedes holds the doc_key of the filing this one replaces, or is empty.
 - Reject a symbol that appears with two different names or two different sectors.
+- Reject a symbol that is not uppercase. The database does not check this.
 
 Identity
 - doc_key is the stable public identity, pinned to one sha256. A hash mismatch
@@ -158,9 +170,17 @@ Parsing
 - Carry the last heading across windows. Flag tables touching a window edge.
 - Convert every bounding box to top-left origin, PDF points. Check each box's
   own origin; do not assume text and table boxes match.
+- A bounding box is {"l": left, "t": top, "r": right, "b": bottom}: numbers in PDF
+  points, top-left origin. l < r, t < b, and the box lies within the page (width_pt,
+  height_pt) with 1 point of tolerance on each side.
+- Validate every bounding box against this rule in code (step 5). The database only
+  checks that a table's bbox is an object and that a chunk's bboxes is an array.
 - page_no is the 1-based PDF page index, not the printed number.
 - Every page gets a row, even if parsing failed (flag parse_failed). Fail the
   document if more than 5% of pages failed.
+- If no library can read a page's size, flag it parse_failed and store null for both
+  width_pt and height_pt; never invent a size. Such a page stores empty text if none
+  could be read, and has no tables or chunks, because its boxes cannot be checked.
 
 Page text
 - text = body blocks in reading order joined by newlines. Tables are rendered in
@@ -176,12 +196,18 @@ Quality checks
   numbers. Headers and footers are included because text leaves them out on
   purpose; comparing with text alone would flag good pages.
 - Page flags: low_text, parse_failed, numeric_loss (recall < 0.95), ocr_used.
-- Table flags: no_header, window_edge, possible_continuation, ragged_grid.
+- Table flags: no_header, window_edge, possible_continuation, ragged_grid,
+  missing_cell_bbox (a cell with a number has no bounding box).
 - Do not merge tables across pages. Only flag them.
 - Docling has no implemented table confidence score, so do not rely on one.
 
 Tables and numbers
 - cells is the source of truth. table_values is only an interpretation.
+- Validate the shape of every cell, its bbox included, in code (step 6). The database
+  only checks that cells is an array.
+- A cell's bbox may be null. If docling gives no box for a cell, keep the cell and store
+  null; never invent a box. To locate that number on the page, fall back to the table's
+  bbox. If a cell with a number has no box, add the table flag missing_cell_bbox.
 - Accept 1,23,456.78 and 1,234,567.89, currency symbols, (123) as negative, and
   percentages. Reject bad grouping such as 1,2,34 as unparsed.
 - "-" is dash with null value, never zero. NA / N.A. / Nil is not_available.
@@ -307,7 +333,8 @@ the command cannot hide a failure.
   compare partial-index conditions either, so tests must cover both.
   Verify: uv run pytest tests/integration && uv run alembic upgrade head
           && uv run alembic check && uv run pytest
-3 Manifest. Verify: uv run filinglens manifest check && uv run pytest
+3 Manifest. Include the uppercase symbol rule (section 5).
+  Verify: uv run filinglens manifest check && uv run pytest
 4 BENCHMARK, HARD STOP. The owner supplies one real annual report and the pages of
   its consolidated statements before this step starts. Measure seconds per page,
   peak memory, failed pages; compare window sizes, FAST vs ACCURATE tables, thread
@@ -324,9 +351,10 @@ the command cannot hide a failure.
     memory. Finish with one run over the whole report.
   Verify: uv run python scripts/bench_parse.py data/pdfs/<doc_key>.pdf
           && uv run pytest
-5 Child-process parsing, cache, quality checks.
+5 Child-process parsing, cache, quality checks, bounding box validation. Confirm when
+  docling really leaves a table cell without a box.
   Verify: uv run pytest -k "parsing or quality" && uv run pytest
-6 Numbers and tables.
+6 Numbers and tables, cell validation.
   Verify: uv run pytest -k "numbers or tables" && uv run pytest
 7 Chunking. Verify: uv run pytest -k chunking && uv run pytest
 8 Embeddings, pipeline, atomic storage.
@@ -392,3 +420,18 @@ Each rule is stated in the section named; this list records why.
 - The benchmark starts at 20-page windows, and the child limit is 6 GB of RAM plus swap
   (5, 9): the machine has 11 GB of RAM and 8 GB of swap, shared with Postgres.
 - Host port 5433 (8).
+- A table chunk must be on the same document and page as its table (4): a foreign key on
+  table_id alone let a chunk cite a table from another page or filing.
+- Money, multiplier and page size columns reject NaN and Infinity (4): > 0 alone does not.
+- The manifest check rejects a symbol that is not uppercase (5, 9): the database CHECK for
+  it was removed when 0001 was rewritten.
+- Bounding box and cell shapes are validated in code, in steps 5 and 6 (4, 5, 9): the
+  database only checks for an object or an array.
+- Bounding boxes use named fields l, t, r, b (4, 5): the draft did not define the format,
+  and a bare list of four numbers does not say which number is which.
+- A cell without a box is kept with a null bbox and flagged if it holds a number (4, 5, 9):
+  dropping it would lose a value, and an invented box would cite the wrong place.
+- bbox and metrics must be JSON objects (4): SQLAlchemy stores Python None as JSON null by
+  default, and NOT NULL accepts that.
+- A page whose size cannot be read is stored with null sizes and parse_failed (4, 5): one
+  corrupt page would otherwise fail the whole document or force an invented size.
