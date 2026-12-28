@@ -13,6 +13,9 @@ dependencies = [
     "sqlalchemy>=2.1.10",
 ]
 
+[project.scripts]
+filinglens = "filinglens.cli:main"
+
 [dependency-groups]
 dev = [
     "mypy>=2.5.0",
@@ -58,6 +61,7 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]  # assert is how pytest works
+"src/filinglens/cli.py" = ["T20"]  # printing is its job
 
 [tool.mypy]
 python_version = "3.12"

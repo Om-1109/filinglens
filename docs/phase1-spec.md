@@ -126,6 +126,7 @@ Manifest
 - supersedes holds the doc_key of the filing this one replaces, or is empty.
 - Reject a symbol that appears with two different names or two different sectors.
 - Reject a symbol that is not uppercase. The database does not check this.
+- PDFs are saved by hand in a browser. The project never downloads filings.
 
 Identity
 - doc_key is the stable public identity, pinned to one sha256. A hash mismatch
@@ -340,6 +341,8 @@ the command cannot hide a failure.
   peak memory, failed pages; compare window sizes, FAST vs ACCURATE tables, thread
   counts; show 5 tables beside the PDF; estimate the full corpus. Write only
   measured numbers to docs/benchmarks.md. The owner chooses the settings.
+  - Use infy-ar-fy2026, PDF pages 280-319, for the 40-page tests. Balance sheet 285-286,
+    profit and loss 287-288, cash flow 294-295.
   - Each run gets a fresh child under the memory limit, with Postgres running.
   - First run: 20-page windows, ACCURATE, 4 threads, OCR off.
   - Then change one thing at a time on the same 40 pages: FAST, 8 threads, 10-page
@@ -354,7 +357,9 @@ the command cannot hide a failure.
 5 Child-process parsing, cache, quality checks, bounding box validation. Confirm when
   docling really leaves a table cell without a box.
   Verify: uv run pytest -k "parsing or quality" && uv run pytest
-6 Numbers and tables, cell validation.
+6 Numbers and tables, cell validation. A table's title, basis and unit may come after the
+  table in the extracted text (seen on infy-ar-fy2026 PDF pages 285-286). Use position on
+  the page, not text order.
   Verify: uv run pytest -k "numbers or tables" && uv run pytest
 7 Chunking. Verify: uv run pytest -k chunking && uv run pytest
 8 Embeddings, pipeline, atomic storage.
@@ -435,3 +440,8 @@ Each rule is stated in the section named; this list records why.
   default, and NOT NULL accepts that.
 - A page whose size cannot be read is stored with null sizes and parse_failed (4, 5): one
   corrupt page would otherwise fail the whole document or force an invented size.
+- PDFs are saved by hand, never downloaded by the project (5): the owner's decision.
+- Step 4 uses infy-ar-fy2026, PDF pages 280-319 (9): the owner supplied the report and the
+  pages of its consolidated statements.
+- Step 6 finds a table's title, basis and unit by position on the page (9): on
+  infy-ar-fy2026 PDF pages 285-286 they come after the table in the extracted text.
