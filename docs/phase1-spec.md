@@ -225,13 +225,17 @@ Parsing
 Page text
 - text = body blocks in reading order joined by newlines. Tables are rendered in
   place, one row per line, cells separated by TAB.
+- Reading order is docling's, except that a block goes before an earlier one that it stands wholly
+  above in the same columns, together with the headings right over it.
+- Four or more dots in a row, from an entry of a table of contents to its page number, become "...".
 - raw_text = text layer read with pypdfium2, independent of docling layout.
 - Remove NUL characters before computing any offset.
 - Drop a text block only if it lies inside a table's box and the cells under it hold all
   its words, counting repeats. docling returns such text twice when a picture covers the
   table. Count the dropped blocks per page.
 - Running headers and footers stay out of text, but use raw_text when looking
-  for "Consolidated", "Standalone" and units.
+  for "Consolidated", "Standalone" and units. A header or footer that stands on one page only, its
+  digits not compared, is no running one: it stays in text if it has a letter.
 
 Quality checks
 - numeric_recall = share of numeric tokens in raw_text also present in the body, header and
@@ -286,9 +290,18 @@ Chunking
 - At most 450 tokens for the whole embedded text including special tokens,
   counted with the bge tokenizer.
 - Pack neighbouring blocks under the same heading; split at sentence ends.
-  No overlap.
+  No overlap. A piece without a sentence end is split at a space, or else between two tokens.
 - Table chunks hold whole rows. If one row is too long, shorten the prefix
   first, then split by columns and repeat the row label in the prefix.
+- The heading path has the headings printed right after each other, and goes on over a page break.
+  docling does not say which heading is above which, so no deeper path is made up.
+- A heading, unit line, caption or "... as follows:" right before a table belongs to the table's
+  first chunk. That sentence is in the prefix of its other chunks.
+- The prefix has at most 150 tokens. Parts are left out whole, never cut: first the outer headings,
+  then the sentence, then the last columns, then the path.
+- No column headings in the prefix if they may be wrong: for a column whose values have the reason
+  column, and for a table with the flag misplaced_number.
+- Every token of page.text is in exactly one chunk. A run over the limit is an error, never a cut.
 
 Embeddings
 - BAAI/bge-small-en-v1.5, pinned to a revision hash, 384 dims, normalized,
@@ -548,6 +561,13 @@ Added 2026-12-30, after the review of step 6:
   docling claims.
 - The 5% rule also holds for short documents (5): under 20 pages, one failed page fails the
   document.
+
+Step 7 (2026-12-30, chosen by Claude in the long run, open for the owner's review)
+- The page text changes (5): on infy-ar-fy2026 docling returned the bottom of some pages before the
+  top of their right column, called a question at the top of a page a header, and filled whole
+  chunks with the dots of the table of contents. The parsed pages in the cache stay valid.
+- The section titles of a table (row_path) are not in the prefix (5). They are in the text of the
+  chunk that has the title row. docs/benchmarks.md counts the chunks that begin inside a section.
 
 ## 14. CHECKS FOR STEPS 5 AND 6 (APPROVED 2026-12-28; STEP 6 REWRITTEN 2026-12-30)
 The counts come from one report, infy-ar-fy2026 (docs/benchmarks.md). No check moves or repairs

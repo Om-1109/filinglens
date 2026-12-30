@@ -4,6 +4,7 @@ import math
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from filinglens.errors import InvalidTableError
@@ -13,8 +14,14 @@ BOX_TOLERANCE_PT = 1.0
 LOW_TEXT_CHARS = 50  # a cover or a scan; the shortest page with real text had 92
 MIN_NUMERIC_RECALL = 0.95
 NEAR_PT = 3.0  # from the middle of a word to the box of the text that holds it
+SHARED_WIDTH_PT = 5.0  # two blocks of one column share more than this
+OVERLAP_PT = 2.0  # so far the boxes of two blocks below each other may overlap
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_DOTS = re.compile(r"\.{4,}")  # from an entry of a table of contents to its page number
+# Control characters except TAB and line break, such as "indent to here" of a layout program, and
+# the soft hyphen. They have no width, so a quote typed from the page would not match.
+_INVISIBLE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\xad]")
 # The last two are how pdfium marks a hyphen at the end of a line.
 _SAME_SIGNS = str.maketrans(
     "\u2010\u2011\u2012\u2013\u2014\u2212\u2018\u2019\u201c\u201d\ufffe\uffff", "------''\"\"--"
@@ -22,18 +29,31 @@ _SAME_SIGNS = str.maketrans(
 
 
 @dataclass(frozen=True, slots=True)
+class PlacedBlock:
+    """A block of the body and its place in the text of the page: text[start:end]."""
+
+    block: TextBlock | TableBlock
+    start: int
+    end: int
+
+
+@dataclass(frozen=True, slots=True)
 class CheckedPage:
     page: ParsedPage  # with its page flags and table flags
-    text: str
+    text: str  # the body in reading order, without running headers and footers
+    blocks: tuple[PlacedBlock, ...]  # what the text consists of
     numeric_recall: float | None  # None if raw_text has no number
 
 
 def check_document(document: ParsedDocument, window_pages: int) -> tuple[CheckedPage, ...]:
     last_page = document.pages[-1].page_no if document.pages else 0
-    return tuple(_check_page(page, window_pages, last_page) for page in document.pages)
+    running = _running_lines(document)
+    return tuple(_check_page(page, window_pages, last_page, running) for page in document.pages)
 
 
-def _check_page(page: ParsedPage, window_pages: int, last_page: int) -> CheckedPage:
+def _check_page(
+    page: ParsedPage, window_pages: int, last_page: int, running: set[str]
+) -> CheckedPage:
     for block in page.blocks:
         if isinstance(block, TableBlock):
             check_cells(block, page)
@@ -57,16 +77,85 @@ def _check_page(page: ParsedPage, window_pages: int, last_page: int) -> CheckedP
         flags.append("low_text")
     if recall is not None and recall < MIN_NUMERIC_RECALL:
         flags.append("numeric_loss")
-    return CheckedPage(replace(page, blocks=blocks, flags=tuple(flags)), page_text(page), recall)
-
-
-def page_text(page: ParsedPage) -> str:
-    """The body blocks in reading order, without running headers and footers."""
-    return "\n".join(
-        _block_text(block)
-        for block in page.blocks
-        if isinstance(block, TableBlock) or not block.is_furniture
+    placed = _place(_in_reading_order(block for block in blocks if _is_body(block, running)))
+    return CheckedPage(
+        page=replace(page, blocks=blocks, flags=tuple(flags)),
+        text="\n".join(_shown_text(each.block) for each in placed),
+        blocks=placed,
+        numeric_recall=recall,
     )
+
+
+def _running_lines(document: ParsedDocument) -> set[str]:
+    """Header and footer texts that stand on more than one page. Their numbers may differ."""
+    pages = Counter(
+        line
+        for page in document.pages
+        for line in {
+            _without_digits(block.text)
+            for block in page.blocks
+            if isinstance(block, TextBlock) and block.is_furniture
+        }
+    )
+    return {line for line, count in pages.items() if count > 1}
+
+
+def _is_body(block: TextBlock | TableBlock, running: set[str]) -> bool:
+    """docling also takes a question at the top of one page for a header. That one is kept."""
+    if isinstance(block, TableBlock) or not block.is_furniture:
+        return True
+    line = _without_digits(block.text)
+    return any(map(str.isalpha, line)) and line not in running
+
+
+def _without_digits(text: str) -> str:
+    return re.sub(r"\d+", "", fold(text)).lower()
+
+
+def _in_reading_order(blocks: Iterable[TextBlock | TableBlock]) -> list[TextBlock | TableBlock]:
+    """Put a block before an earlier one that it stands wholly above, in the same columns.
+
+    docling can return the bottom of a page before the top of its right column. That text would
+    get the heading of another section. Headings right over the later block stay with it.
+    """
+    ordered: list[TextBlock | TableBlock] = []
+    for block in blocks:
+        place = next(
+            (index for index, other in enumerate(ordered) if _is_over(block, other)), len(ordered)
+        )
+        while 0 < place < len(ordered) and (
+            is_heading(ordered[place - 1]) and _is_over(block, ordered[place - 1])
+        ):
+            place -= 1
+        ordered.insert(place, block)
+    return ordered
+
+
+def _is_over(block: TextBlock | TableBlock, other: TextBlock | TableBlock) -> bool:
+    a, b = block.bbox, other.bbox
+    return min(a.r, b.r) - max(a.l, b.l) > SHARED_WIDTH_PT and a.b <= b.t + OVERLAP_PT
+
+
+def is_heading(block: TextBlock | TableBlock) -> bool:
+    return isinstance(block, TextBlock) and block.label in ("section_header", "title")
+
+
+def _place(blocks: Iterable[TextBlock | TableBlock]) -> tuple[PlacedBlock, ...]:
+    placed = []
+    start = 0
+    for block in blocks:
+        end = start + len(_shown_text(block))
+        placed.append(PlacedBlock(block, start, end))
+        start = end + 1  # the line break between two blocks
+    return tuple(placed)
+
+
+def _shown_text(block: TextBlock | TableBlock) -> str:
+    return _DOTS.sub("...", without_invisible(_block_text(block)))
+
+
+def without_invisible(text: str) -> str:
+    return _INVISIBLE.sub("", text)
 
 
 def numeric_recall(page: ParsedPage) -> float | None:

@@ -21,7 +21,7 @@ import pypdfium2
 
 from filinglens.config import ParseOptions, Settings
 from filinglens.manifest import MANIFEST_PATH, PDF_DIR, check, pdf_path
-from filinglens.quality import check_document
+from filinglens.quality import CheckedPage, check_document
 from filinglens.safe_parsing import parse_document
 from filinglens.tables import InterpretedTable, InterpretedValue, interpret_tables
 from filinglens.types import BBox, ParsedPage
@@ -74,13 +74,17 @@ def main() -> int:
 
 
 def load_pages(doc_key: str) -> list[ParsedPage]:
+    return [checked.page for checked in load_checked_pages(doc_key)]
+
+
+def load_checked_pages(doc_key: str) -> tuple[CheckedPage, ...]:
     """The pages of a filing in the manifest, parsed if they are not in the cache."""
     rows = [row for row in check(MANIFEST_PATH, PDF_DIR).rows if row.doc_key == doc_key]
     if not rows or rows[0].sha256 is None:
         raise SystemExit(f"{doc_key} is not in {MANIFEST_PATH}, or has no PDF or no sha256")
     options = ParseOptions()
     document = parse_document(pdf_path(doc_key), rows[0].sha256, options, Settings())
-    return [checked.page for checked in check_document(document, options.window_pages)]
+    return check_document(document, options.window_pages)
 
 
 def print_counts(tables: list[InterpretedTable]) -> None:

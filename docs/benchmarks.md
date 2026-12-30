@@ -564,3 +564,50 @@ None of this was changed, because the rules were frozen. It is a list for later 
 - **Wide tables over 13 to 26 columns** without a header that docling knows are unchecked as a whole
   (pages 293-295 and 385-388).
 - **Two swapped headings** can be missed if one of them is printed on two lines (pages 391 and 392).
+
+## Chunks (step 7, 2026-12-30)
+
+`uv run python scripts/chunk_report.py DOC_KEY` cuts a parsed report into chunks and checks them.
+A chunk is a piece of one page. What is embedded is its prefix and its text, at most 450 tokens
+together, special tokens included.
+
+| | infy-ar-fy2026 | hdfcbank-ar-fy2026 |
+|---|---|---|
+| Pages | 383 | 629 |
+| Chunks | 1,738 | 2,554 |
+| of text | 1,174 | 1,985 |
+| of tables | 564 | 569 |
+| Time, without parsing | 1.4 s | 1.9 s |
+| `page.text[char_start:char_end] == content` | 1,738 of 1,738 | 2,554 of 2,554 |
+| Token count right and at most 450 | 1,738 of 1,738 | 2,554 of 2,554 |
+| Tokens of the body text | 269,054 | 378,729 |
+| Tokens of the body text in a chunk | 269,054 | 378,729 |
+| Pages without a chunk | 1 (page 1, no text) | 1 (page 628, no text) |
+
+Tokens per chunk, prefix included:
+
+| | Median | Mean | 10% are below | 10% are above | Longest |
+|---|---|---|---|---|---|
+| infy-ar-fy2026, text | 110 | 155 | 34 | 384 | 450 (page 5) |
+| infy-ar-fy2026, tables | 194 | 223 | 82 | 418 | 450 |
+| hdfcbank-ar-fy2026, text | 109 | 147 | 29 | 349 | 450 (page 192) |
+| hdfcbank-ar-fy2026, tables | 196 | 225 | 94 | 403 | 450 |
+
+- 73 (infy-ar-fy2026) and 83 (hdfcbank-ar-fy2026) table chunks are not the first one of their table.
+  None of them begins inside a section whose title is known, because tables are cut before a title
+  where possible. For 6 and 18 the page does not show whether they do.
+- White space and control characters give no token, so "every token is in a chunk" means that every
+  letter, digit and sign of the text is in exactly one chunk.
+
+### Known limits
+
+- docling does not say which heading is above which. The path has only the headings printed right
+  after each other, so an outer heading can be missing.
+- The reading order is docling's with one repair. It is still wrong on some pages with several
+  columns, for example on pages 205, 206 and 268-272 of infy-ar-fy2026, and it goes across the two
+  halves of its 31 double-width pages.
+- In a call transcript, words belong to the last heading. If docling marks only some speakers as
+  headings, a chunk can have the name of the wrong speaker. No transcript was tested with docling.
+- Tables of contents and signature blocks are chunks like all others. A table of contents has the flag
+  document_index, so a search can leave it out. The flag signature_block is not safe enough for that.
+- Many chunks are short: a tenth of the text chunks has at most 34 and 29 tokens.

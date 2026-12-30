@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from filinglens.quality import check_document, dropped_words, is_valid_box, page_text
+from filinglens.quality import check_document, dropped_words, is_valid_box
 from filinglens.types import (
     BBox,
     ParsedDocument,
@@ -47,6 +47,11 @@ def page(
     return ParsedPage(page_no, 600, 800, blocks, raw_text, words, 0, ())
 
 
+def body_text(*pages: ParsedPage) -> str:
+    """The text of the first page."""
+    return check_document(ParsedDocument(pages), 20)[0].text
+
+
 def page_flags(parsed: ParsedPage) -> tuple[str, ...]:
     (checked,) = check_document(ParsedDocument((parsed,)), 20)
     return checked.page.flags
@@ -62,19 +67,84 @@ def table_flags(*pages: ParsedPage, window_pages: int = 20) -> list[tuple[str, .
 
 
 def test_page_text_has_tables_in_place_and_no_running_headers() -> None:
+    header = text("Fakeco Annual Report", furniture=True)
     parsed = page(
-        text("Fakeco Annual Report", furniture=True),
+        header,
         text("Before"),
         # Out of order, one position without a cell, and one cell with a line break and a TAB.
         table(cell(1, 1, "1,234"), cell(0, 0, "Fake\nrevenue\tnet")),
-        text("After"),
+        text("After", 200),
     )
 
-    assert page_text(parsed) == "Before\nFake revenue net\t\n\t1,234\nAfter"
+    assert body_text(parsed, page(header)) == "Before\nFake revenue net\t\n\t1,234\nAfter"
 
 
 def test_two_cells_in_one_position_are_both_kept() -> None:
-    assert page_text(page(table(cell(0, 0, "one"), cell(0, 0, "two")))) == "one two\t\n\t"
+    assert body_text(page(table(cell(0, 0, "one"), cell(0, 0, "two")))) == "one two\t\n\t"
+
+
+def box(content: str, left: float, top: float, bottom: float, label: str = "text") -> TextBlock:
+    return TextBlock(label, content, BBox(left, top, left + 250, bottom), False)
+
+
+def test_the_top_of_the_right_column_comes_before_its_bottom() -> None:
+    # docling can return the bottom of a page before the top of its right column.
+    left = box("Left", 10, 50, 700)
+    title, below = box("Leases", 300, 400, 420, "section_header"), box("Rent", 300, 430, 700)
+    above = box("Sales go on here", 300, 50, 390)
+
+    assert body_text(page(left, title, below, above)) == "Left\nSales go on here\nLeases\nRent"
+
+
+def test_blocks_that_are_not_wrongly_ordered_stay_where_docling_put_them() -> None:
+    # Side by side, or a little over each other.
+    blocks = [box("One", 300, 400, 500), box("Two", 10, 50, 90), box("Three", 10, 85, 120)]
+
+    assert body_text(page(*blocks)) == "One\nTwo\nThree"
+
+
+def test_a_header_or_footer_on_one_page_only_stays_in_the_text() -> None:
+    # docling took a question at the top of a page for a header. Page numbers may differ.
+    question = text("6. How many complaints were there?", furniture=True)
+    pages = [
+        page(text(f"Fakeco report {number}", furniture=True), text(str(number), furniture=True))
+        for number in (2, 3)
+    ]
+    first = page(question, text("Fakeco report 1", furniture=True), text("Five.", 40))
+
+    assert body_text(first, *pages) == "6. How many complaints were there?\nFive."
+
+
+def test_a_page_number_on_one_page_only_is_no_text() -> None:
+    assert body_text(page(text("Body"), text("- 7 -", 700, furniture=True))) == "Body"
+
+
+def test_characters_without_width_are_not_in_the_text() -> None:
+    # The mark for "indent to here" and a soft hyphen. A quote typed from the page has neither.
+    fruit = table(cell(0, 0, "\x07(i) \x07Mangoes"), cell(0, 1, "5"))
+
+    assert body_text(page(text("\x07Net in\xadcome"), fruit)).startswith(
+        "Net income\n(i) Mangoes\t5\n"
+    )
+
+
+def test_a_line_of_dots_is_shortened() -> None:
+    contents = table(cell(0, 0, "Mango" + "." * 500), cell(0, 1, "12"), cell(1, 0, "Etc... x.y"))
+
+    assert body_text(page(contents, text("Sum .... 5", 200))) == (
+        "Mango...\t12\nEtc... x.y\t\nSum ... 5"
+    )
+
+
+def test_the_place_of_every_block_in_the_text() -> None:
+    sales = table(cell(0, 0, "Sales"), cell(1, 1, "5"))
+    blocks: list[TextBlock | TableBlock] = [text("Before"), sales, text("After", 200)]
+
+    (checked,) = check_document(ParsedDocument((page(*blocks),)), 20)
+
+    texts = [checked.text[placed.start : placed.end] for placed in checked.blocks]
+    assert texts == ["Before", "Sales\t\n\t5", "After"]
+    assert [placed.block for placed in checked.blocks] == list(checked.page.blocks)
 
 
 @pytest.mark.parametrize(
