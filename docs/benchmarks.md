@@ -201,68 +201,92 @@ settings and models as above. The parent was stopped with `kill -9` partway, the
 
 OpenCV was added to the parse fingerprint after this run. That does not change what is parsed.
 
-## Numbers and tables (step 6, 2026-12-28)
+## Numbers and tables (step 6, rules of 2026-12-30)
 
-infy-ar-fy2026 was parsed again for the new fingerprint, then read by `check_document` and
-`interpret_tables`. The rules were written while looking at this report, so these results do not
-show how they do on another one. That test is still to be done.
+infy-ar-fy2026, read by `check_document` and `interpret_tables` from the parse of step 5. The rules
+were written while looking at this report, so these results do not show how they do on another one.
+The next section has the test on another company's report.
 
-A code review on the same day found 23 faults in the first version of the rules. All are fixed.
-"Before" below means the version that was reviewed.
+**What "checked" means:** the words printed on the page agree with every part of a number: its
+characters, row, column, section and unit. No person has confirmed it. The owner's audit of 50
+random checked numbers is **PENDING**. `uv run python scripts/value_audit.py infy-ar-fy2026` makes
+the page for it and prints the counts below.
 
-- The new parse took 1,394 s with other work running beside it, so it is no speed measurement.
-  No page failed. All text, cells and words are the same as in step 5. Table boxes moved by at
-  most 0.0002 points.
-- Reading all 491 tables takes about 6 s, `check_document` included.
+### Before and after the review
+
+The first rules (2026-12-28) stored a number as checked unless one of them found a fault. A review
+on 2026-12-30 found 224 checked numbers in this report that were wrong, or that a reader could not
+tell apart. Now a number is unchecked until the page proves every part of it.
+
+| | 2026-12-28 | 2026-12-30 |
+|---|---|---|
+| Numbers | 9,101 | 9,101 |
+| Checked | 6,370 (70.0%) | 3,335 (36.6%) |
+| Of the 224 found in the review, still checked | 224 | 0 |
+
+The 224:
+- 90 under headings that lost words, such as "As at March 2026" (pages 167, 220, 221, 231, 251,
+  256, 258 and 314)
+- 40 in crore and in US$ with the same description (page 16)
+- 34 with a label that the report itself prints twice (pages 301, 302, 305 and 309)
+- 18 totals under the section above them (pages 172, 173 and 176)
+- 14 under a heading that lost its year (page 78)
+- 13 numbers of employees stored as "%" (page 157)
+- 12 numbers of shares under the line of another company (page 226)
+- 3 with words of another row in their label (page 290)
+
+The review was cut short, so there may be more wrong numbers that nobody has found.
 
 ### Values by kind
 
-| Kind | Before | Now |
+| Kind | 2026-12-28 | 2026-12-30 |
 |---|---|---|
-| number | 9,101 | 9,101 |
-| of these, unchecked | 704 | 2,731 |
+| number, checked | 6,370 | 3,335 |
+| number, unchecked | 2,731 | 5,766 |
 | dash | 2,770 | 2,770 |
-| unparsed | 322 | 330 |
+| unparsed | 330 | 346 |
 | not_available | 240 | 240 |
 | reference | 107 | 107 |
-| all | 12,540 | 12,548 |
+| all | 12,548 | 12,564 |
 
-- The 11 new unparsed values are cells such as "1,218 crore 47.8%" on page 37, which were lost
-  before. 3 pieces of dates ("31,") are now part of their heading and no longer values.
-- An unchecked number is kept, but something about it is not confirmed: its row, its column, its
-  section or its heading. 30% of the numbers are unchecked now, 8% before.
-- For 1,825 of the 2,731 the only reason is the section. Its title stands at the same left edge as
-  the rows below it, and nothing on the page shows where the section ends. Before, such a title was
-  given to all rows after it. On page 33 that put "Profit before tax" under "Exceptional items".
-- Unit overrides of the numbers now: 1,028 "%", 757 a unit of money of their own row or column, 121
-  "shares", 57 "per share" and 66 "unknown". Before, the 757 and the 66 were not marked.
+Why numbers are unchecked. A number can have several reasons:
+
+| Reason | Numbers | It is the only reason |
+|---|---|---|
+| unit | 3,038 | 1,549 |
+| section | 2,570 | 971 |
+| column | 1,168 | 557 |
+| row | 1,093 | 256 |
+| duplicate | 773 | 69 |
+| sign | 7 | 2 |
+
+- unit: mostly tables that go on from the page before. The unit is printed on the first page only,
+  and it is never carried over.
+- section: nothing on the page shows where the section ends, or a title may be lost.
+- duplicate: another number of the table has the same section, label and heading.
 
 ### Tables by flag
 
-A table can have several flags. 216 of the 491 have none (250 before).
+A table can have several flags. 162 of the 491 have none.
 
-| Flag | Before | Now |
-|---|---|---|
-| unchecked_numbers | 106 | 163 |
-| possible_continuation | 66 | 66 |
-| ragged_grid | 56 | 53 |
-| no_header | 26 | 29 |
-| dropped_words | 20 | 20 |
-| merged_values | 16 | 16 |
-| signature_block | 14 | 14 |
-| overlapping_cells | 14 | 14 |
-| dropped_number | 10 | 10 |
-| misplaced_number | 7 | 7 (pages 47, 168, 213, 214, 227, 289, 356) |
-| window_edge | 5 | 5 |
-| document_index | 2 | 2 |
-| changed_number (new) | - | 0 |
+| Flag | Tables |
+|---|---|
+| unchecked_numbers | 261 |
+| possible_continuation | 66 |
+| ragged_grid | 53 |
+| no_header | 29 |
+| dropped_words | 20 |
+| merged_values | 17 |
+| signature_block | 14 |
+| overlapping_cells | 14 |
+| dropped_number | 10 |
+| misplaced_number | 8 |
+| window_edge | 5 |
+| document_index | 2 |
 
-- changed_number means that the PDF prints the number with other brackets or another sign. docling
-  made no such error in this report.
+- changed_number is on no table: docling changed no sign or bracket in this report.
 - One signature_block is a false alarm: the table on page 151. It has no numbers, so nothing is
-  lost. The two on pages 101 and 105 are real and were missed in step 4.
-- Step 4 counted 788 unchecked numbers, by the row only. It looked for a label in the first column
-  only, and counted serial numbers and tables of contents too.
+  lost.
 
 ### Unknown units and bases
 
@@ -270,114 +294,108 @@ A table can have several flags. 216 of the 491 have none (250 before).
 |---|---|---|---|
 | No unit found | 298 | 186 | 5,025 |
 | Unit found, but it has no multiplier: (In %), (In `), Amount in USD | 17 | 16 | 129 |
-| Basis unknown | 461 (456 before) | 358 | 8,446 |
+| Basis unknown | 461 | 358 | 8,448 |
 
-- The units of the tables are the same as before. The other 176 tables are in crore.
-- 14 tables are consolidated (19 before) and 16 standalone. The 5 that changed are on pages 351 to
-  355: the word "consolidated" stands over some of their columns only.
-- Of the 461, 357 are on pages where neither word is printed and 17 on pages with both. The other
-  87 are on pages with one of the words, but not in a place that says what the table is.
-- 1,815 of the 5,025 numbers have a unit of their own row, column or cell (996 before).
+- 14 tables are consolidated and 16 standalone. Of the 461, 357 are on pages where neither word is
+  printed and 17 on pages with both.
+- A number in a table without a unit can still have the unit of its own row, column or cell.
 
 ### The wrong numbers of step 4
 
-Step 4 found 121 wrong numbers in 15 tables, and 4 more on pages 227 and 356. Of these 125, 121
-are unparsed and 4 are still stored as numbers, the same as before:
+Step 4 found 121 wrong numbers in 15 tables, and 4 more on pages 227 and 356. None of these 125 is
+stored as checked. 121 are unparsed, and 4 are unchecked numbers:
 
-| PDF page | Number | Stored as | State | What went wrong |
+| PDF page | Number | Stored as | Reasons | What went wrong |
 |---|---|---|---|---|
-| 123, second table | 100 | Total, "% to holders" | unchecked | It is the next column's; the cell beside it holds "27,48,596 100" |
-| 213 | 54 | Changes in equity for the year | unchecked | It is the balance of April 1, 2025; docling joined the two labels |
-| 213 | 2,076 | Changes in equity for the year | unchecked, **error not noticed** | The same |
-| 168 | 2.85 | Board of Directors, female median pay | unchecked | Nothing: step 4 was wrong, the number is right |
+| 123, second table | 100 | Total, "% to holders" | column | It is the next column's; the cell beside it holds "27,48,596 100" |
+| 213 | 54 | Changes in equity for the year | row, column, section | It is the balance of April 1, 2025; docling joined the two labels |
+| 213 | 2,076 | Changes in equity for the year | row, section | The same |
+| 168 | 2.85 | Board of Directors, female median pay | column | Nothing: step 4 was wrong, the number is right |
 
-**Known undetected error:** 2,076 on page 213 (Equity share capital) is wrong, and no rule notices
-it. Before the fixes it was stored as a checked number. It is unchecked now, but only because the
-end of its section is not visible. In another table the same error could pass as checked. It is the
-"Balance as at April 1, 2025", but its row label is stored as "April 1, 2025 Changes in equity for
-the year ended March 31, 2026". Cause: the right label is printed on two lines, and docling joined
-the second line to the label of the next row. So "April 1, 2025" really is on the number's line and
-in its row, and its column is right too. No rule can see this. The 54 beside it has the same error.
-
-The column check found 10 wrong numbers that step 4 had missed. All are unparsed now:
+The column check found 10 wrong numbers that step 4 had missed. All are unparsed:
 - 9 on page 168, where docling put the headings one column off. For example, 47,630 women stood
   under "Median remuneration (in crore)".
 - the "1" of "1 EUR = 105.47" on page 47, which stood under "Date of acquisition".
 
-59 numbers that were not wrong are unparsed too. Most have a footnote mark, such as 10,117 (1), are
-director numbers with leading zeros, or stand two in a cell. 11 of them, on page 37, were lost
-before the fixes.
-
 ### Making errors on purpose
 
-One error at a time was made in the cells of this report, as docling could make it. The words of the
-PDF stay the same. The list of errors is the same for both versions. "Missed" means that a number is
-still stored as checked although its place, sign, label, section or unit is now wrong. Some errors
-change nothing that is stored, such as a lost unit line that is also read from the page itself. They
-are in the last column.
+`uv run python scripts/move_tests.py infy-ar-fy2026` makes every possible error of 18 kinds, one at
+a time, in the cells that docling returned. The words of the PDF stay the same. It counts all
+numbers that are checked without the error and that the error touches, whatever their row. "Missed"
+means that a number is still checked although its value, label, section, heading or unit is now
+another one. A heading that lost only its unit words counts as the same if the number still has the
+right unit.
 
-Before the fixes:
+| Error | Errors made | Numbers affected | Unparsed | Unchecked | Missed | Lost |
+|---|---|---|---|---|---|---|
+| "%" lost in the cell | 147 | 66 | 0 | 66 | 0 | 0 |
+| Brackets added to a number | 8,074 | 2,883 | 2,881 | 2 | 0 | 0 |
+| Number in the next column | 4,580 | 3,506 | 3,500 | 6 | 0 | 0 |
+| Number in the next row | 5,884 | 39,320 | 4,689 | 34,631 | 0 | 0 |
+| One of several label cells swapped | 833 | 985 | 6 | 979 | 0 | 0 |
+| Row labels swapped | 2,684 | 10,209 | 5,230 | 4,979 | 0 | 0 |
+| Section title and row label in one cell | 1,014 | 7,011 | 306 | 6,695 | 10 | 0 |
+| Section title one row too high | 221 | 1,065 | 0 | 1,065 | 0 | 0 |
+| Section title one row too low | 296 | 1,817 | 0 | 1,817 | 0 | 0 |
+| Sign of a negative number lost | 1,027 | 454 | 454 | 0 | 0 | 0 |
+| Two headings swapped | 1,248 | 5,654 | 4,351 | 1,303 | 0 | 0 |
+| Two row labels in one cell | 4,276 | 40,732 | 4,870 | 35,862 | 0 | 0 |
+| Two section titles in one cell | 174 | 1,064 | 0 | 1,064 | 0 | 0 |
+| Two section titles swapped | 291 | 1,790 | 0 | 1,790 | 0 | 0 |
+| Unit lost in a heading | 304 | 865 | 0 | 865 | 0 | 0 |
+| Unit lost in a row label | 63 | 84 | 0 | 84 | 0 | 0 |
+| Unit lost in a section title | 9 | 16 | 0 | 16 | 0 | 0 |
+| Unit moved to the next heading | 100 | 727 | 0 | 727 | 0 | 0 |
 
-| Error | Numbers | Caught (unparsed) | Unchecked | Missed | No effect |
-|---|---|---|---|---|---|
-| Number in the next row | 11,154 | 10,830 | 321 | 3 | 0 |
-| Number in the next column | 8,588 | 8,575 | 13 | 0 | 0 |
-| Two headings swapped | 13,250 | 10,626 | 2,596 | 28 | 0 |
-| Brackets of a negative number lost | 951 | 0 | 25 | 926 | 0 |
-| Brackets added to a number | 7,654 | 1 | 534 | 7,119 | 0 |
-| Row labels swapped | 13,451 | 12,579 | 350 | 522 | 0 |
-| One of several label cells swapped | 3,960 | 79 | 52 | 3,829 | 0 |
-| Section title one row too low | 683 | 0 | 38 | 639 | 6 |
-| Section title one row too high | 526 | 0 | 88 | 428 | 10 |
-| Two section titles swapped | 3,584 | 0 | 265 | 2,883 | 436 |
-| Unit lost in a heading | 2,757 | 0 | 275 | 552 | 1,930 |
-| Unit moved to the next heading | 1,671 | 0 | 211 | 746 | 714 |
-| Unit lost in a row label | 200 | 0 | 29 | 95 | 76 |
-| Unit lost in a section title | 86 | 0 | 22 | 64 | 0 |
-| "%" lost in the cell | 147 | 0 | 6 | 141 | 0 |
+- "Unparsed" means that the value was rejected, "lost" that the number is gone without a trace.
+- The 10 missed ones are in 2 places, where two printed lines look exactly like one label:
+  - page 167, 8 numbers: the title "Employees" stands as close to its first row, "Permanent", as
+    the two lines of one label, and the column has no room for the next word.
+  - page 168, 2 numbers: a remark below the table was joined to the end of the last label.
+  In the report itself docling did not make these two errors.
+- The three "in one cell" kinds were added at the end, because docling really joins two printed
+  lines into one cell, as on pages 213, 227 and 290 of this report.
+- Many of the "unchecked" numbers are unchecked because the whole table then has a doubtful section
+  or label, not because the rules found the wrong cell.
+- These errors are still simpler than docling's own. They were also made in the report that the
+  rules were written on. "Checked" does not mean "correct".
 
-Now:
+### Corrections
 
-| Error | Numbers | Caught (unparsed) | Unchecked | Missed | No effect |
-|---|---|---|---|---|---|
-| Number in the next row | 11,154 | 10,833 | 321 | 0 | 0 |
-| Number in the next column | 8,588 | 8,577 | 11 | 0 | 0 |
-| Two headings swapped | 13,250 | 10,630 | 2,613 | 7 | 0 |
-| Brackets of a negative number lost | 951 | 930 | 21 | 0 | 0 |
-| Brackets added to a number | 7,654 | 7,578 | 76 | 0 | 0 |
-| Row labels swapped | 13,451 | 12,926 | 525 | 0 | 0 |
-| One of several label cells swapped | 3,960 | 79 | 3,881 | 0 | 0 |
-| Section title one row too low | 683 | 0 | 683 | 0 | 0 |
-| Section title one row too high | 526 | 0 | 526 | 0 | 0 |
-| Two section titles swapped | 3,584 | 0 | 3,584 | 0 | 0 |
-| Unit lost in a heading | 2,757 | 0 | 1,965 | 0 | 792 |
-| Unit moved to the next heading | 1,671 | 0 | 1,669 | 2 | 0 |
-| Unit lost in a row label | 200 | 0 | 200 | 0 | 0 |
-| Unit lost in a section title | 86 | 0 | 86 | 0 | 0 |
-| "%" lost in the cell | 147 | 0 | 147 | 0 | 0 |
+Earlier versions of this page made these wrong claims:
+- **"No rule can see" the 2,076 on page 213.** One can: numbers printed on one line are stored in
+  two rows. This rule exists now, and the number has the reason row.
+- **0 numbers missed when a section title is one row too low, one row too high or swapped.** That
+  run counted only some of the rows that the error touches. With all rows counted, the rules of
+  2026-12-28 missed 428, 66 and 6.
+- **0 missed when row labels are swapped, and 2 when a unit moves to the next heading.** With all
+  rows counted it was 11 and 13.
+- **"This report has only one such table"**, with a second header below its first rows. There are
+  more, on pages 16 and 176. On page 16 the second header was not noticed, which made the 40 wrong
+  descriptions above.
+- **"No correct number was wrongly flagged."** That counted only the numbers rejected as misplaced.
+  59 correct numbers were unparsed for other reasons, such as a footnote mark, and most of the
+  unchecked numbers are not known to be wrong.
 
-- Part of the "unchecked" is no success of the checks: many of these numbers are unchecked without
-  any error too. For example, 1,711 of the 3,584 numbers under swapped section titles were checked
-  before the error was made.
-- The first runs with the new errors still missed 957 numbers under swapped titles and 2 under a
-  moved "%". A rule for the order of the titles was added for this. So the section results were
-  used to improve the rules and are no independent test.
-- Still missed: 7 numbers under swapped headings (pages 67, 299, 351 and 353), where docling cut the
-  headings into pieces, and 2 on page 342, where "%" was added to a heading beside a "0.5%".
-- For the first two rows, versions before the column check and the stricter row check missed 5,047
-  column moves and 189 row moves.
-- No number of this report has a loose minus sign, so losing one was tested only in the unit tests.
+### Small changes to the code
 
-### Correct numbers that are flagged
+2,798 small changes were made to the rules, one at a time, such as `<` instead of `<=` or a word left
+out of a pattern. The unit tests catch every change that alters a stored value of this report. They
+do not catch 749 others, which alter nothing that is stored for this report. In another report some
+of these could matter.
 
-An earlier version of this page said that no correct number was wrongly flagged. That was too strong:
-- It counted only the numbers rejected as misplaced. There are 57, the same as before the fixes, and
-  all are wrong: 47 of step 4's list and the 10 above.
-- It holds for this report only. The review showed a layout where correct numbers were rejected: a
-  table with a second header below its first rows. This report has only one such table, so it could
-  not show the fault. It is fixed and has a test, but other layouts may have other faults.
-- 59 correct numbers are unparsed for other reasons (see above).
-- 2,728 numbers that are not known to be wrong are unchecked. It was 702 before the fixes.
+### Known limits of the rules
 
-These errors are simpler than docling's own, which can join cells or lose words. They were also made
-in the report that the rules were written on. "Checked" does not mean "correct".
+- "Checked" compares docling's cells with the words of the PDF. If the PDF's own text layer is wrong,
+  the number is wrong too, and nothing shows it.
+- Units and sections are never carried over from the page before. All numbers of a table that goes on
+  without repeating its unit are unchecked.
+- A row, section or heading that the reader knows from bold type or colour is not seen. Only words
+  and their places are read.
+- A title printed as close to its first row as the two lines of one label cannot be told from it.
+- A label with a line break in the middle of a sentence is unchecked if the break has no visible
+  reason. All rows below it then have the reason section.
+- A heading that docling stretched over too many columns is not noticed if its line has no other one.
+- "(US$ million)" alone over the last column counts for the whole table if no other unit is printed.
+- A small number in a row that docling marked as a header can be left out.
+- A header row without words, such as "2026 (1)", is taken for a row of values, and is unchecked.

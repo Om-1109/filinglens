@@ -12,8 +12,8 @@ from typing import Literal
 type ValueKind = Literal["number", "dash", "not_available", "reference", "unparsed"]
 
 # In many Indian PDFs the rupee sign is a backtick shown in a special font.
-CURRENCY = r"(?:₹|`|Rs\.?|INR|US\$|USD|\$|€|EUR|£|GBP)"
-SCALE = r"(?:crores?|cr|lakhs?|lacs?|millions?|mn|billions?|bn|thousands?)"
+CURRENCY = r"(?:₹|`|US\$|\$|€|£|(?<![A-Za-z])(?:Rs\.?|INR|USD|EUR|GBP)(?![A-Za-z]))"
+SCALE = r"(?:crores?|crs?|lakhs?|lacs?|millions?|mn|billions?|bn|thousands?)"
 
 _DASHES = str.maketrans("\u2010\u2011\u2012\u2013\u2014\u2212", "------")
 # [0-9] and not \d, which also accepts the digits of other scripts.
@@ -27,7 +27,7 @@ _NUMBER = re.compile(
     rf"|(?:{CURRENCY}\s*)?\(\s*(?:{CURRENCY}\s*)?(?P<negative>{_DIGITS})\s*%?\s*\)\s*%?",
     re.IGNORECASE,
 )
-_DASH = re.compile(r"-{1,3}")
+_DASH = re.compile(rf"(?:{CURRENCY}\s*)?-{{1,3}}")
 _NOT_AVAILABLE = re.compile(r"N\.?\s?/?\s?A\.?|Nil|Not (?:available|applicable)", re.IGNORECASE)
 _ABSENT = re.compile(r"-|N\.?\s?/?\s?A\b|Nil\b", re.IGNORECASE)
 _FOOTNOTE = re.compile(r"\([0-9]{1,2}\)|[*#^@†‡]+")

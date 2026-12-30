@@ -1,17 +1,35 @@
-"""Titles, units, bases, values and the checks of section 14, on hand-made tables.
-
-The company and all its figures are made up. `printed` lays a table out as a PDF would, with
-words in the same places; `moved` then puts a cell where docling would wrongly put it.
-"""
+"""Titles, units, bases, values and the checks of section 14, on hand-made tables."""
 
 import dataclasses
 from decimal import Decimal
 
 import pytest
+from tableutil import (
+    CHAR_PT,
+    CRORE,
+    HEADER,
+    INDENT,
+    ROW_PT,
+    TOP,
+    at,
+    centred,
+    changed,
+    heading,
+    joined,
+    kinds,
+    only,
+    overrides,
+    page,
+    printed,
+    swapped,
+    text,
+    with_unit,
+    words_of,
+)
 
 from filinglens.errors import InvalidTableError
 from filinglens.quality import check_document
-from filinglens.tables import InterpretedTable, InterpretedValue, interpret_tables
+from filinglens.tables import interpret_tables
 from filinglens.types import (
     BBox,
     ParsedDocument,
@@ -22,124 +40,6 @@ from filinglens.types import (
     Word,
 )
 
-ROW_PT, COL_PT, CHAR_PT = 20, 100, 4
-LEFT, TOP = 50, 200
-INDENT = "  "  # two spaces move a label to the right
-
-HEADER = ["Particulars", "2026", "2025"]
-
-
-def printed(
-    rows: list[list[str]], *, headers: int = 1, top: float = TOP, label: str = "table"
-) -> TableBlock:
-    """Labels on the left edge of their column, everything else on its right edge."""
-    cells = []
-    for row, texts in enumerate(rows):
-        for col, text in enumerate(texts):
-            if not text:
-                continue
-            width = CHAR_PT * len(text.strip())
-            left = LEFT + COL_PT * col
-            left += CHAR_PT * (len(text) - len(text.lstrip())) if col == 0 else 90 - width
-            y = top + ROW_PT * row
-            box = BBox(left, y, left + width, y + 8)
-            cells.append(TableCell(row, col, 1, 1, text.strip(), row < headers, False, box))
-    n_rows, n_cols = len(rows), max(map(len, rows))
-    box = BBox(LEFT - 5, top - 5, LEFT + COL_PT * n_cols, top + ROW_PT * n_rows)
-    return TableBlock(label, box, n_rows, n_cols, tuple(cells))
-
-
-def changed(table: TableBlock, text: str, /, **changes: object) -> TableBlock:
-    """The table with other fields for the one cell that has this text."""
-    assert [cell.text for cell in table.cells].count(text) == 1
-    return dataclasses.replace(
-        table,
-        cells=tuple(
-            dataclasses.replace(cell, **changes) if cell.text == text else cell  # type: ignore[arg-type]
-            for cell in table.cells
-        ),
-    )
-
-
-def joined(table: TableBlock, first: str, second: str) -> TableBlock:
-    """docling put the text of the second cell into the first one."""
-    a = next(cell for cell in table.cells if cell.text == first)
-    b = next(cell for cell in table.cells if cell.text == second)
-    assert a.bbox
-    assert b.bbox
-    box = BBox(
-        min(a.bbox.l, b.bbox.l),
-        min(a.bbox.t, b.bbox.t),
-        max(a.bbox.r, b.bbox.r),
-        max(a.bbox.b, b.bbox.b),
-    )
-    cell = dataclasses.replace(a, text=f"{a.text} {b.text}", bbox=box)
-    kept = tuple(cell if other is a else other for other in table.cells if other is not b)
-    return dataclasses.replace(table, cells=kept)
-
-
-def centred(table: TableBlock, text: str) -> TableBlock:
-    """The title is printed in the middle of the table, across all columns from its own on."""
-    (cell,) = [cell for cell in table.cells if cell.text == text]
-    assert cell.bbox
-    middle, half = (table.bbox.l + table.bbox.r) / 2, CHAR_PT * len(text) / 2
-    box = dataclasses.replace(cell.bbox, l=middle - half, r=middle + half)
-    return changed(table, text, bbox=box, col_span=table.n_cols - cell.col)
-
-
-def words_of(text: str, box: BBox) -> list[Word]:
-    words = []
-    left = box.l
-    for word in text.split(" "):
-        words.append(Word(word, BBox(left, box.t, left + CHAR_PT * len(word), box.b)))
-        left += CHAR_PT * (len(word) + 1)
-    return words
-
-
-def text(content: str, top: float, *, left: float = LEFT, label: str = "text") -> TextBlock:
-    box = BBox(left, top, left + CHAR_PT * len(content), top + 8)
-    return TextBlock(label, content, box, is_furniture=label.startswith("page_"))
-
-
-def heading(content: str, top: float) -> TextBlock:
-    return text(content, top, label="section_header")
-
-
-def page(
-    *blocks: TextBlock | TableBlock, as_printed: TableBlock | None = None, has_text: bool = True
-) -> ParsedPage:
-    """A page whose words come from its blocks, or from `as_printed` for the table."""
-    words = []
-    for block in blocks:
-        if isinstance(block, TextBlock):
-            words += words_of(block.text, block.bbox)
-        else:
-            for cell in (as_printed or block).cells:
-                if cell.bbox:
-                    words += words_of(cell.text, cell.bbox)
-    raw_text = " ".join(word.text for word in words) if has_text else ""
-    return ParsedPage(
-        page_no=1,
-        width_pt=1000,
-        height_pt=1000,
-        blocks=blocks,
-        raw_text=raw_text,
-        words=tuple(words) if has_text else (),
-        dropped_repeats=0,
-        flags=(),
-    )
-
-
-def only(parsed: ParsedPage) -> InterpretedTable:
-    (table,) = interpret_tables(parsed)
-    return table
-
-
-def at(table: InterpretedTable, row: int, col: int) -> InterpretedValue:
-    (value,) = [v for v in table.values if (v.row_index, v.col_index) == (row, col)]
-    return value
-
-
 # Values, headers and labels
 
 
@@ -148,7 +48,7 @@ def test_a_plain_table() -> None:
         [HEADER, ["Revenue", "1,23,456", "1,234.50"], ["Loss", "(12)", "-"], ["Tax", "NA", ""]]
     )
 
-    result = only(page(table))
+    result = with_unit(table)
 
     first = at(result, 1, 1)
     assert (first.row_label, first.column_header) == ("Revenue", "2026")
@@ -717,44 +617,34 @@ def test_a_label_on_another_line_does_not_confirm_the_row() -> None:
     # docling put the second line of numbers in the row of the first, and the first below it.
     table = changed(changed(as_printed, "40", row=2), "50", row=1)
 
-    result = only(page(table, as_printed=as_printed))
+    result = with_unit(table, as_printed=as_printed)
 
     assert at(result, 1, 1).row_label == "Leased land"
     assert (at(result, 1, 1).raw_value, at(result, 1, 1).value_kind) == ("50", "number")
     assert at(result, 2, 1).value_kind == "unparsed"  # its label is in another row
     assert at(result, 1, 2).value_kind == "number"
-    assert result.unchecked_numbers == 2  # the 50, and the 60 that has no label at all
+    # The 50, the 60 that has no label at all, and the 30: its line is stored in two rows.
+    assert result.unchecked_numbers == 3
 
 
 @pytest.mark.parametrize("neighbour", ["NA", "Nil", "2.4 and 2.5"])
 def test_only_a_label_confirms_the_row(neighbour: str) -> None:
     rows = [["Particulars", "Note", "2026"], ["Tax", "2.3", "40"], ["", neighbour, "50"]]
 
-    result = only(page(printed(rows)))
+    result = with_unit(printed(rows))
 
     assert at(result, 1, 2).value_kind == "number"
     assert at(result, 2, 2).value_kind == "number"
     assert result.unchecked_numbers == 1
 
 
-def swapped(table: TableBlock, first: str, second: str) -> TableBlock:
-    """docling put each of the two cells in the column of the other. The page stays the same."""
-    a = next(cell for cell in table.cells if cell.text == first)
-    b = next(cell for cell in table.cells if cell.text == second)
-    return changed(changed(table, first, col=b.col), second, col=a.col)
-
-
 STAFF = [["Office", "Number", "Median pay"], ["Pune", "47,630", "0.04"], ["Goa", "71,368", "0.10"]]
-
-
-def kinds(table: InterpretedTable) -> dict[str, str]:
-    return {value.raw_value: value.value_kind for value in table.values}
 
 
 def test_rule_5_a_number_printed_under_the_heading_of_another_column() -> None:
     as_printed = printed(STAFF)
 
-    result = only(page(swapped(as_printed, "47,630", "0.04"), as_printed=as_printed))
+    result = with_unit(swapped(as_printed, "47,630", "0.04"), as_printed=as_printed)
 
     assert kinds(result) == {
         "47,630": "unparsed",
@@ -782,7 +672,7 @@ def test_rule_5_uses_every_header_row_over_the_number() -> None:
         headers=2,
     )
 
-    result = only(page(changed(as_printed, "500", col=2), as_printed=as_printed))
+    result = with_unit(changed(as_printed, "500", col=2), as_printed=as_printed)
 
     assert kinds(result) == {"500": "unparsed", "40": "number", "41": "number"}
 
@@ -805,7 +695,7 @@ def test_a_heading_printed_below_the_number_does_not_confirm_it() -> None:
     cells = tuple(cell for cell in as_printed.cells if cell.text != "7")
     table = changed(dataclasses.replace(as_printed, cells=cells), "5", row=4)
 
-    result = only(page(table, as_printed=as_printed))
+    result = with_unit(table, as_printed=as_printed)
 
     assert at(result, 4, 1).column_header == "Level 1"
     assert at(result, 4, 1).raw_value == "5"
@@ -838,7 +728,7 @@ def test_a_heading_printed_beside_the_number_does_not_confirm_it() -> None:
     assert number.bbox
     box = dataclasses.replace(number.bbox, l=number.bbox.l - 40, r=number.bbox.r - 40)
 
-    result = only(page(changed(table, "Number", bbox=box)))
+    result = with_unit(changed(table, "Number", bbox=box))
 
     assert set(kinds(result).values()) == {"number"}
     assert result.unchecked_numbers == 2
@@ -854,7 +744,9 @@ def test_two_headings_over_one_number_do_not_confirm_it() -> None:
     words = [*words_of("Yearly pay of all the people there", line)]
     both = dataclasses.replace(pay.bbox, l=200, t=line.t)
     parsed = page(
-        changed(table, "Median pay", text=f"{longer} Median pay", bbox=both), as_printed=table
+        text(CRORE, 180),
+        changed(table, "Median pay", text=f"{longer} Median pay", bbox=both),
+        as_printed=table,
     )
     parsed = dataclasses.replace(parsed, words=(*parsed.words, *words))
 
@@ -867,14 +759,14 @@ def test_two_headings_over_one_number_do_not_confirm_it() -> None:
 def test_heading_words_that_docling_lost_confirm_nothing() -> None:
     table = printed(STAFF)
 
-    result = only(page(changed(table, "Number", text="Nmbr"), as_printed=table))
+    result = with_unit(changed(table, "Number", text="Nmbr"), as_printed=table)
 
     assert result.unchecked_numbers == 2
 
 
 GROUPS = [
     ["", "FY 2026", "", "FY 2025", ""],
-    ["Office", "Staff", "Pay", "Staff count", "Pay"],
+    ["Office", "Rent", "Pay", "Rent paid", "Pay"],
     ["Pune", "500", "41", "400", "42"],
 ]
 
@@ -896,7 +788,7 @@ def grouped(spans: tuple[int, int]) -> tuple[TableBlock, TableBlock]:
 def test_a_year_over_two_columns_is_confirmed_beside_the_number() -> None:
     table, as_printed = grouped((2, 2))
 
-    result = only(page(table, as_printed=as_printed))
+    result = with_unit(table, as_printed=as_printed)
 
     assert at(result, 2, 2).column_header == "FY 2026 Pay"
     assert set(kinds(result).values()) == {"number"}
@@ -906,7 +798,7 @@ def test_a_year_over_two_columns_is_confirmed_beside_the_number() -> None:
 def test_a_year_whose_words_are_not_on_the_page_is_not_confirmed() -> None:
     table, as_printed = grouped((2, 2))
 
-    result = only(page(changed(table, "FY 2026", text="Audited"), as_printed=as_printed))
+    result = with_unit(changed(table, "FY 2026", text="Audited"), as_printed=as_printed)
 
     assert at(result, 2, 2).column_header == "Audited Pay"
     assert at(result, 2, 2).value_kind == "number"
@@ -916,16 +808,16 @@ def test_a_year_whose_words_are_not_on_the_page_is_not_confirmed() -> None:
 def test_a_year_that_docling_gave_to_too_many_columns_is_not_confirmed() -> None:
     table, as_printed = grouped((1, 3))
 
-    result = only(page(table, as_printed=as_printed))
+    result = with_unit(table, as_printed=as_printed)
 
     # The page prints 41 under 2026, and nothing stands over it but "Pay".
     assert at(result, 2, 2).column_header == "FY 2025 Pay"
     assert at(result, 2, 2).value_kind == "number"
-    assert result.unchecked_numbers == 1
+    assert result.unchecked_numbers == 2  # and the 42, which now has the same description
 
 
 def test_a_number_without_any_label_is_unchecked_and_kept() -> None:
-    result = only(page(printed([HEADER, ["Owners", "29,440", "26,713"], ["", "29,474", "26,750"]])))
+    result = with_unit(printed([HEADER, ["Owners", "29,440", "26,713"], ["", "29,474", "26,750"]]))
 
     assert at(result, 2, 1).value == Decimal(29474)
     assert result.unchecked_numbers == 2
@@ -944,7 +836,7 @@ def test_numbers_on_a_page_without_a_text_layer_are_unchecked() -> None:
 def test_a_number_that_the_pdf_does_not_print_there_is_unchecked() -> None:
     table = printed(ROWS)
 
-    result = only(page(changed(table, "500", text="800"), as_printed=table))
+    result = with_unit(changed(table, "500", text="800"), as_printed=table)
 
     assert at(result, 1, 1).value == Decimal(800)
     assert result.unchecked_numbers == 1
@@ -959,7 +851,7 @@ def test_a_number_without_a_box_is_checked_only_if_it_is_printed_once(
     without_box = dataclasses.replace(revenue, bbox=None)
     cells = tuple(without_box if cell is revenue else cell for cell in as_printed.cells)
 
-    result = only(page(dataclasses.replace(as_printed, cells=cells), as_printed=as_printed))
+    result = with_unit(dataclasses.replace(as_printed, cells=cells), as_printed=as_printed)
 
     assert at(result, 1, 1).value == Decimal(500)
     assert result.unchecked_numbers == unchecked
@@ -1146,7 +1038,7 @@ def test_a_table_that_may_go_on_from_the_page_before() -> None:
 def test_the_flags_of_the_quality_checks_stay() -> None:
     table = dataclasses.replace(printed(ROWS), flags=("window_edge",))
 
-    assert only(page(table)).block.flags == ("window_edge",)
+    assert with_unit(table).block.flags == ("window_edge",)
 
 
 # Cells that cannot be stored
@@ -1183,16 +1075,6 @@ def test_tables_with_a_cell_without_a_box_are_accepted() -> None:
 
 # Found by the code review of 2026-12-28. When unsure: unknown, unchecked or unparsed.
 
-CRORE = "(In ₹ crore)"
-
-
-def with_unit(table: TableBlock, line: str = CRORE) -> InterpretedTable:
-    return only(page(text(line, 180), table))
-
-
-def overrides(table: InterpretedTable) -> dict[str, str | None]:
-    return {value.raw_value: value.unit_override for value in table.values}
-
 
 def test_review_01_another_row_has_a_label_on_the_line() -> None:
     as_printed = printed(
@@ -1201,8 +1083,8 @@ def test_review_01_another_row_has_a_label_on_the_line() -> None:
     # docling swapped the two parties; "Loan" alone must not confirm the row.
     table = changed(changed(as_printed, "Mango", row=2), "Papaya", row=1)
 
-    assert only(page(as_printed)).unchecked_numbers == 0
-    assert only(page(table, as_printed=as_printed)).unchecked_numbers == 2
+    assert with_unit(as_printed).unchecked_numbers == 0
+    assert with_unit(table, as_printed=as_printed).unchecked_numbers == 2
 
 
 def test_review_01_a_label_over_several_rows_confirms_none_of_them() -> None:
@@ -1210,8 +1092,9 @@ def test_review_01_a_label_over_several_rows_confirms_none_of_them() -> None:
     as_printed = changed(as_printed, "Fruit Act", row_span=2)
     table = changed(changed(as_printed, "5", row=2), "6", row=1)
 
-    assert only(page(as_printed)).unchecked_numbers == 0
-    assert set(kinds(only(page(table, as_printed=as_printed))).values()) == {"unparsed"}
+    # Nothing shows where a label over several rows ends.
+    assert with_unit(as_printed).unchecked_numbers == 2
+    assert set(kinds(with_unit(table, as_printed=as_printed)).values()) == {"unparsed"}
 
 
 @pytest.mark.parametrize("first", ["In ₹ million", "(In ₹ million, except %)"])
@@ -1297,13 +1180,13 @@ def test_review_05_a_number_that_lost_its_decimals_or_percent_sign_is_unchecked(
     as_printed = printed([HEADER, ["Margin", "1,234.5", "5%"]])
     table = changed(changed(as_printed, "1,234.5", text="1,234"), "5%", text="5")
 
-    assert only(page(table, as_printed=as_printed)).unchecked_numbers == 2
+    assert with_unit(table, as_printed=as_printed).unchecked_numbers == 2
 
 
 def test_review_05_a_minus_sign_far_from_its_number() -> None:
     # Accounting style: the sign stands at the left edge of the column.
     table = printed([HEADER, ["Loss", "123", "5"], ["Tax", "7", "8"]])
-    parsed = page(table)
+    parsed = page(text(CRORE, 180), table)
     sign = Word("(", BBox(170, TOP + ROW_PT, 174, TOP + ROW_PT + 8))
 
     result = only(dataclasses.replace(parsed, words=(*parsed.words, sign)))
@@ -1313,7 +1196,7 @@ def test_review_05_a_minus_sign_far_from_its_number() -> None:
 
 
 def test_review_05_the_dash_of_the_next_column_is_no_minus_sign() -> None:
-    result = only(page(printed([HEADER, ["Loss", "-", "5"], ["Tax", "7", "8"]])))
+    result = with_unit(printed([HEADER, ["Loss", "-", "5"], ["Tax", "7", "8"]]))
 
     assert at(result, 1, 2).value == Decimal(5)
     assert result.unchecked_numbers == 0
@@ -1392,7 +1275,7 @@ def test_review_10_numbers_below_a_second_header(second: list[str]) -> None:
         cells = [dataclasses.replace(c, is_column_header=c.row in (0, 2)) for c in table.cells]
         table = dataclasses.replace(table, cells=tuple(cells))
 
-    result = only(page(table))
+    result = with_unit(table)
 
     assert set(kinds(result).values()) == {"number"}
     assert result.unchecked_numbers == 0
@@ -1422,7 +1305,7 @@ def test_review_13_an_amount_joined_to_the_row_label() -> None:
     as_printed = printed(ROWS)
     table = joined(as_printed, "Finance cost", "41")
 
-    result = only(page(table, as_printed=as_printed))
+    result = with_unit(table, as_printed=as_printed)
 
     assert at(result, 2, 0).value_kind == "unparsed"
     assert at(result, 2, 0).raw_value == "Finance cost 41"
@@ -1432,7 +1315,7 @@ def test_review_13_an_amount_joined_to_the_row_label() -> None:
 
 
 def test_review_13_a_number_that_belongs_to_the_label() -> None:
-    result = only(page(printed([HEADER, ["Balance as at April 1, 2025", "5", "6"]])))
+    result = with_unit(printed([HEADER, ["Balance as at April 1, 2025", "5", "6"]]))
 
     assert at(result, 1, 1).row_label == "Balance as at April 1, 2025"
     assert result.block.flags == ()
@@ -1548,7 +1431,7 @@ def test_review_18_a_section_ends_at_its_own_total() -> None:
         ]
     )
 
-    result = only(page(table))
+    result = with_unit(table)
 
     assert [(value.row_label, value.row_path) for value in result.values] == [
         ("Staff cost", ("Expenses",)),
@@ -1572,7 +1455,7 @@ def test_review_18_a_section_without_a_visible_end_is_not_guessed() -> None:
         ]
     )
 
-    result = only(page(table))
+    result = with_unit(table)
 
     assert {value.row_path for value in result.values} == {()}
     assert result.unchecked_numbers == 4
@@ -1654,9 +1537,9 @@ def test_a_section_title_in_the_wrong_row_is_not_used() -> None:
     for name in ("Banks", "7", "8"):
         table = changed(table, name, row=2)
 
-    result = only(page(table, as_printed=as_printed))
+    result = with_unit(table, as_printed=as_printed)
 
-    assert at(only(page(as_printed)), 3, 1).row_path == ("Loans",)
+    assert at(with_unit(as_printed), 3, 1).row_path == ("Loans",)
     assert at(result, 2, 1).row_path == ()
     assert result.unchecked_numbers == 2
 
@@ -1673,7 +1556,7 @@ def test_two_titles_over_the_same_rows() -> None:
         ]
     )
 
-    result = only(page(table))
+    result = with_unit(table)
 
     assert at(result, 3, 1).row_path == ("Mangoes", "Sold in 2026")
     # "Mangoes" may be over both or only over the first.
@@ -1684,10 +1567,10 @@ def test_two_titles_over_the_same_rows() -> None:
 def test_text_in_a_column_of_values_is_no_section() -> None:
     rows = [HEADER, ["Cash", "5", "6"], ["Auditor", "Mango & Co", ""], ["Fees", "7", "8"]]
 
-    result = only(page(printed(rows)))
+    result = with_unit(printed(rows))
 
     assert at(result, 3, 1).row_path == ()
-    assert result.unchecked_numbers == 0
+    assert result.unchecked_numbers == 1  # the text over the 7 may be a heading
 
 
 def test_a_unit_cut_over_two_headings() -> None:
@@ -1733,9 +1616,9 @@ def test_section_titles_in_another_order_than_printed_are_not_used() -> None:
     )
     table = changed(changed(as_printed, "Loans", row=3), "Bonds", row=1)
 
-    result = only(page(table, as_printed=as_printed))
+    result = with_unit(table, as_printed=as_printed)
 
-    assert only(page(as_printed)).unchecked_numbers == 0
+    assert with_unit(as_printed).unchecked_numbers == 0
     assert {value.row_path for value in result.values} == {()}
     assert result.unchecked_numbers == 4
 
@@ -1802,8 +1685,8 @@ def test_a_row_moved_below_a_second_header() -> None:
     for name, row in (("Cash", 2), ("5", 2), ("6", 2), ("Pune", 1), ("Goa", 1)):
         table = changed(table, name, row=row)
 
-    assert only(page(as_printed)).unchecked_numbers == 0
-    assert only(page(table, as_printed=as_printed)).unchecked_numbers == 2
+    assert with_unit(as_printed).unchecked_numbers == 0
+    assert with_unit(table, as_printed=as_printed).unchecked_numbers == 2
 
 
 def test_the_years_of_a_second_header_are_checked() -> None:
@@ -1823,7 +1706,7 @@ def test_a_wide_heading_does_not_take_the_words_of_the_next() -> None:
     assert second
     wide = changed(table, "2026", bbox=dataclasses.replace(first, r=second.r))
 
-    assert only(page(wide, as_printed=table)).unchecked_numbers == 0
+    assert with_unit(wide, as_printed=table).unchecked_numbers == 0
 
 
 def test_every_label_of_the_row_must_be_on_the_line_of_the_number() -> None:
@@ -1831,9 +1714,9 @@ def test_every_label_of_the_row_must_be_on_the_line_of_the_number() -> None:
         [["Party", "Kind", "Amount"], ["Mango", "Loan", "500"], ["", "Deposit", "400"]]
     )
 
-    result = only(page(changed(as_printed, "Mango", row=2), as_printed=as_printed))
+    result = with_unit(changed(as_printed, "Mango", row=2), as_printed=as_printed)
 
-    assert only(page(as_printed)).unchecked_numbers == 0
+    assert with_unit(as_printed).unchecked_numbers == 1  # nothing says whose deposit it is
     assert result.unchecked_numbers == 2  # one lost its party, the other has a wrong one
 
 
@@ -1843,7 +1726,7 @@ def test_a_footnote_mark_just_outside_its_label() -> None:
     assert label.bbox
     narrow = changed(table, "Cash (5)", bbox=dataclasses.replace(label.bbox, r=label.bbox.r - 8))
 
-    assert only(page(narrow, as_printed=table)).unchecked_numbers == 0
+    assert with_unit(narrow, as_printed=table).unchecked_numbers == 0
 
 
 def test_a_header_with_only_a_title_keeps_it() -> None:
@@ -1858,7 +1741,7 @@ def test_a_header_with_only_a_title_keeps_it() -> None:
 def test_a_unit_or_date_below_the_headings_is_no_section(line: str) -> None:
     rows = [["Particulars", "Mango", "Papaya"], [line, "", ""], ["Cash", "5", "6"]]
 
-    assert only(page(printed(rows, headers=2))).unchecked_numbers == 0
+    assert with_unit(printed(rows, headers=2)).unchecked_numbers == 0
 
 
 def test_only_the_column_where_the_note_heading_starts_has_references() -> None:
@@ -1928,27 +1811,27 @@ def test_only_its_own_total_ends_a_section() -> None:
         ["Land", "7"],
         ["Total assets", "12"],
     ]
-    result = only(page(printed(rows)))
+    result = with_unit(printed(rows))
     assert at(result, 4, 1).row_path == ("Assets",)
     assert result.unchecked_numbers == 0
 
     # A row with the name of the title is not its total.
     rows = [["Particulars", "2026"], ["Loans", ""], ["Banks", "5"], ["Loans ", "7"]]
-    assert only(page(printed(rows))).unchecked_numbers == 2
+    assert with_unit(printed(rows)).unchecked_numbers == 2
 
 
 def test_where_a_doubtful_section_ends() -> None:
     rows = [HEADER, ["Fines", "", ""], ["Mango", "1", "2"], ["Loans", "", ""]]
-    next_title = only(page(printed([*rows, [f"{INDENT}Banks", "5", "6"]])))
+    next_title = with_unit(printed([*rows, [f"{INDENT}Banks", "5", "6"]]))
     assert at(next_title, 4, 1).row_path == ("Loans",)
     assert next_title.unchecked_numbers == 2
 
     rows = [HEADER, [f"{INDENT}Loans", "", ""], [f"{INDENT}Banks", "5", "6"], ["Cash", "7", "8"]]
-    assert only(page(printed(rows))).unchecked_numbers == 2
+    assert with_unit(printed(rows)).unchecked_numbers == 2
 
     rows = [HEADER, ["Assets", "", ""], ["Loans", "", ""], ["Banks", "5", "6"]]
     rows += [["Total loans", "5", "6"], ["Cash", "7", "8"]]
-    two_titles = only(page(printed(rows)))
+    two_titles = with_unit(printed(rows))
     assert at(two_titles, 3, 1).row_path == ("Assets", "Loans")
     assert two_titles.unchecked_numbers == 4  # they may be assets or not
 

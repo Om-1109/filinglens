@@ -61,7 +61,13 @@ def test_a_dash_is_never_zero(text: str) -> None:
     assert (result.kind, result.value) == ("dash", None)
 
 
-@pytest.mark.parametrize("text", ["NA", "N.A.", "N.A", "N/A", "n.a.", "Nil", "NIL", "nil"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("NA", "N.A.", "N.A", "N/A", "n.a.", "Nil", "NIL", "nil"),
+        *("Not available", "Not applicable"),
+    ],
+)
 def test_not_available(text: str) -> None:
     result = parse_value(text)
 
@@ -109,6 +115,7 @@ def test_not_available(text: str) -> None:
         "31,",
         # its own unit would be lost
         "0.15 crore",
+        "1 EUR = 105.47",
         "१२३",
         # only a mark, often for an amount that is too small to print
         "*",
@@ -125,7 +132,10 @@ def test_a_doubtful_value_is_unparsed(text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["", "  ", "Revenue", "5 years", "May 22, 2026", "CIN L99999", "=", "%", "₹", "crore)", "1e5"],
+    [
+        *("", "  ", "Revenue", "5 years", "May 22, 2026", "CIN L99999", "=", "%", "₹", "crore)"),
+        *("1e5", "mango@fruit.example"),
+    ],
 )
 def test_text_is_no_value(text: str) -> None:
     assert parse_value(text) is None
