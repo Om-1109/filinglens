@@ -4,18 +4,20 @@ import argparse
 import logging
 import sys
 from collections.abc import Callable, Sequence
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
-from sqlalchemy import Connection, Engine
+from sqlalchemy import Connection, Engine, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from filinglens.config import LOG_FORMAT, ParseOptions, Settings
+from filinglens.db.models import Company, Document, DocumentPage
 from filinglens.db.session import make_engine
 from filinglens.errors import ConfigError, ManifestError, ProgramChangedError
+from filinglens.evalset import QUESTIONS_PATH, Filing, check_questions
 from filinglens.manifest import MANIFEST_PATH, PDF_DIR, CheckResult, check, pdf_path, sync
 from filinglens.pipeline import Beat, Prepared, index_fingerprint, prepare
 from filinglens.reports import failures, sample_tables, stats
@@ -84,6 +86,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     command.add_argument("--seed", type=int, required=True, help="the same seed, the same tables")
     command.set_defaults(run=_sample_tables)
+
+    command = commands.add_parser(
+        "validate-evals", help="check evals/questions.jsonl against the stored pages"
+    )
+    command.set_defaults(run=_validate_evals)
     return parser
 
 
@@ -163,6 +170,42 @@ def _reader() -> Connection:
     """For several queries that see the same rows, also while a worker replaces a filing."""
     engine = make_engine(_settings())
     return engine.execution_options(isolation_level="REPEATABLE READ").connect()
+
+
+def _validate_evals(args: argparse.Namespace) -> int:
+    content = QUESTIONS_PATH.read_bytes()
+    with _reader() as connection:
+
+        @cache
+        def find_filing(doc_key: str) -> Filing | None:
+            row = connection.execute(
+                select(Company.symbol, Document.page_count)
+                .join(Document)
+                .where(Document.doc_key == doc_key)
+            ).one_or_none()
+            if row is None or row.page_count is None:
+                return None
+            return Filing(row.symbol, row.page_count)
+
+        @cache
+        def read_page(doc_key: str, page: int) -> tuple[str, str]:
+            row = connection.execute(
+                select(DocumentPage.text, DocumentPage.raw_text)
+                .join(Document)
+                .where(Document.doc_key == doc_key, DocumentPage.page_no == page)
+            ).one()
+            return row.text, row.raw_text
+
+        result = check_questions(content, find_filing, read_page)
+    for warning in result.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    for error in result.errors:
+        print(f"error: {error}", file=sys.stderr)
+    print(f"{QUESTIONS_PATH}: questions: {len(result.questions)}, errors: {len(result.errors)}")
+    for name, counts in result.counts.items():
+        listed = ", ".join(f"{key} {number}" for key, number in sorted(counts.items()))
+        print(f"by {name}: {listed or 'none'}")
+    return 1 if result.errors else 0
 
 
 def _settings() -> Settings:

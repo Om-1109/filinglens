@@ -1,5 +1,6 @@
 """The commands that use the database, from the manifest to the stored rows."""
 
+import json
 import re
 import sys
 import time
@@ -607,3 +608,80 @@ def test_a_wrong_setting_is_named_without_its_value(
     error = capsys.readouterr().err
     assert "error: wrong value of FILINGLENS_MAX_PDF_MB" in error
     assert "secret" not in error
+
+
+def question(**changes: object) -> str:
+    fields = {
+        "id": "q001",
+        "question": "Whose mangoes are on page 1?",
+        "type": "single_fact",
+        "split": "dev",
+        "expected_answer": "Those of fakeco-a",
+        "numeric": None,
+        "evidence": [{"doc_key": "fakeco-a", "page": 1, "quote": "Mangoes of fakeco\u2013a"}],
+        "unanswerable_reason": None,
+        "notes": None,
+    }
+    return json.dumps(fields | changes) + "\n"
+
+
+def test_validate_evals(
+    project: Project, own_engine: Engine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["ingest"]) == 0
+    run(own_engine, "UPDATE document_pages SET raw_text = 'A lost sentence.' WHERE page_no = 2")
+    # Known, but not stored.
+    run(
+        own_engine,
+        "UPDATE documents SET index_fingerprint = NULL, indexed_at = NULL, page_count = NULL"
+        " WHERE doc_key = 'shamco-a'",
+    )
+    lost = [{"doc_key": "fakeco-b", "page": 2, "quote": "A lost sentence."}]
+    questions = Path("evals/questions.jsonl")
+    questions.parent.mkdir()
+    questions.write_text(question() + question(id="q002", split="test", evidence=lost))
+    capsys.readouterr()
+
+    assert main(["validate-evals"]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        f"{questions}: questions: 2, errors: 0",
+        "by type: single_fact 2",
+        "by split: dev 1, test 1",
+        "by company: FAKECO 2",
+    ]
+    assert captured.err.splitlines() == [
+        "warning: line 2: the parser lost this text on page 2 of fakeco-b: 'A lost sentence.'"
+    ]
+
+    wrong = [
+        {"doc_key": doc_key, "page": page, "quote": "Mangoes of nobody"}
+        for doc_key, page in [("fakeco-a", 1), ("fakeco-a", 3), ("shamco-a", 1), ("noco-a", 1)]
+    ]
+    questions.write_text(question() + "{\n" + question(id="q003", evidence=wrong))
+
+    assert main(["validate-evals"]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out.startswith(f"{questions}: questions: 1, errors: 5\n")
+    errors = captured.err.splitlines()
+    assert errors[0].startswith("error: line 2: Invalid JSON")
+    assert errors[1:] == [
+        "error: line 3: the quote is not on page 1 of fakeco-a: 'Mangoes of nobody'",
+        "error: line 3: fakeco-a has 2 pages, not 3",
+        "error: line 3: shamco-a is not an indexed filing",
+        "error: line 3: noco-a is not an indexed filing",
+    ]
+
+
+def test_validate_evals_without_questions(
+    project: Project, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["validate-evals"]) == 1
+    assert "evals/questions.jsonl" in capsys.readouterr().err
+
+    Path("evals").mkdir()
+    Path("evals/questions.jsonl").touch()
+    assert main(["validate-evals"]) == 0
+    assert "questions: 0, errors: 0" in capsys.readouterr().out

@@ -386,12 +386,13 @@ numeric {value as decimal string, unit, basis} or null,
 evidence [{doc_key, page, quote}], unanswerable_reason or null, notes or null.
 
 Validator, reporting every error with its line number:
-- valid JSON and schema; unique ids; doc_key exists; page within page_count
-- answerable: expected_answer and at least 1 evidence item
+- valid JSON and schema, no field twice; unique ids; doc_key exists; page within page_count
+- answerable: expected_answer and at least 1 evidence item, no unanswerable_reason
 - unanswerable: no evidence, null answer and numeric, reason required
 - quote is on that page after Unicode NFKC, dash/quote folding and whitespace
   normalization. Search text, then raw_text. A match only in raw_text passes
-  with a "parser lost this text" warning.
+  with a "parser lost this text" warning. A quote that begins or ends inside a
+  number is not on the page.
 - print counts per type, split and company
 Fixtures use obviously fake companies. Never put fake data in questions.jsonl.
 
