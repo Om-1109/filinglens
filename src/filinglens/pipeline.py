@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from importlib.metadata import version
 from typing import Any
 
-from sqlalchemy import Engine, delete, func, insert, select, update
+from sqlalchemy import Engine, Insert, delete, func, insert, select, update
 from sqlalchemy.orm import Session
 
 from filinglens import chunking, printed, quality, tables
@@ -142,7 +142,7 @@ def store(session: Session, document_id: int, prepared: Prepared, fingerprint: s
         }
         for checked in prepared.pages
     ]
-    session.execute(insert(models.DocumentPage), pages)
+    session.execute(_insert(models.DocumentPage), pages)
     placed = [
         ((checked.page.page_no, table_no), table)
         for checked, found in zip(prepared.pages, prepared.tables, strict=True)
@@ -151,7 +151,7 @@ def store(session: Session, document_id: int, prepared: Prepared, fingerprint: s
     table_ids: dict[tuple[int, int | None], int] = {}
     if placed:
         ids = session.scalars(
-            insert(models.ExtractedTable).returning(
+            _insert(models.ExtractedTable).returning(
                 models.ExtractedTable.id, sort_by_parameter_order=True
             ),
             [
@@ -171,7 +171,7 @@ def store(session: Session, document_id: int, prepared: Prepared, fingerprint: s
         for value in table.values
     ]
     if values:
-        session.execute(insert(models.TableValue), values)
+        session.execute(_insert(models.TableValue), values)
     chunks = [
         {
             "document_id": document_id,
@@ -190,7 +190,7 @@ def store(session: Session, document_id: int, prepared: Prepared, fingerprint: s
         for index, (chunk, vector) in enumerate(zip(prepared.chunks, prepared.vectors, strict=True))
     ]
     if chunks:
-        session.execute(insert(models.Chunk), chunks)
+        session.execute(_insert(models.Chunk), chunks)
     session.execute(
         update(models.Document)
         .where(models.Document.id == document_id)
@@ -198,6 +198,15 @@ def store(session: Session, document_id: int, prepared: Prepared, fingerprint: s
             page_count=len(prepared.pages), index_fingerprint=fingerprint, indexed_at=func.now()
         )
     )
+
+
+def _insert(model: type[models.Base]) -> Insert:
+    """One statement for all rows, also if they have other empty fields.
+
+    By default SQLAlchemy leaves empty fields out, and needs about 5,000 statements for an annual
+    report. The transaction then takes twice as long.
+    """
+    return insert(model).execution_options(render_nulls=True)
 
 
 def _table_row(

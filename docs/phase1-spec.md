@@ -153,7 +153,7 @@ Fingerprints (sha256 of canonical JSON, computed, never typed by hand)
   identity of its model files: commit hash, or sha256 of each file if there is none.
   Cache key together with the file sha256. It also holds the versions of docling-core,
   docling-ibm-models, docling-parse, opencv-python-headless, pypdfium2, torch, torchvision and
-  transformers, which read the PDF or run the models.
+  transformers, which read the PDF or run the models, and the tolerance for boxes at the page edge.
 - index_fingerprint: parse_fingerprint, table and chunk settings, embedding model
   name + revision, INDEX_CODE_VERSION, and the versions of sentence-transformers and tokenizers.
   The settings are read from the modules: every public number written in capitals.

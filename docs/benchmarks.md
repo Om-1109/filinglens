@@ -667,7 +667,9 @@ Read from the parse cache, with the code of this step:
 - The second run stored nothing and added 0 rows to every table. It took less than 0.01 s per report.
 - A changed setting needs no docling: with a limit of 300 tokens instead of 450, infy-ar-fy2026 was
   indexed again in 76 s, as 2,017 chunks, with a docling loader in place that fails when it is called.
-- `uv run python scripts/check_index.py` runs 8 checks in SQL on every stored filing: the number of
-  pages, every chunk against its place in the page, at most 450 tokens, no overlap, vectors with 384
-  dimensions and length 1, and no page or table with text but without a chunk. It found 0 faults in both.
+- `uv run python scripts/check_index.py` runs 9 checks in SQL on every stored filing: the number of
+  pages, every chunk against its place in the page, all text of a page in its chunks, at most 450
+  tokens, no overlap, no missing chunk number, vectors with 384 dimensions and length 1, no table with
+  text but without a chunk, and every value against its cell. It found 0 faults in both. It cannot see
+  a number that was read wrong or the vector of another text. Tests check the second.
 - The process that embeds needs at most 900 MB of RAM, with both reports in one run.

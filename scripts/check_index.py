@@ -33,10 +33,16 @@ FAULTS = {
         SELECT count(*) FROM extracted_tables t WHERE document_id = :id
             AND NOT EXISTS (SELECT FROM chunks c WHERE c.table_id = t.id)
             AND EXISTS (SELECT FROM jsonb_array_elements(cells) c WHERE c ->> 'text' ~ '\\w')""",
-    "pages without a chunk, though they have text": """
-        SELECT count(*) FROM document_pages p WHERE document_id = :id AND text ~ '\\w'
-            AND NOT EXISTS (SELECT FROM chunks c
-                WHERE c.document_id = p.document_id AND c.page_no = p.page_no)""",
+    "pages whose text is not all in their chunks": """
+        SELECT count(*) FROM document_pages p WHERE document_id = :id
+            AND regexp_replace(text, '\\s', '', 'g') <> (
+                SELECT coalesce(string_agg(
+                    regexp_replace(content, '\\s', '', 'g'), '' ORDER BY chunk_index), '')
+                FROM chunks c WHERE c.document_id = p.document_id AND c.page_no = p.page_no)""",
+    "values that differ from their cell": """
+        SELECT count(*) FROM table_values v JOIN extracted_tables t ON t.id = v.table_id
+        WHERE document_id = :id AND NOT cells @> jsonb_build_array(
+            jsonb_build_object('row', row_index, 'col', col_index, 'text', raw_value))""",
 }
 
 COUNTS = """
@@ -45,7 +51,8 @@ COUNTS = """
         (SELECT count(*) FROM extracted_tables t JOIN table_values v ON v.table_id = t.id
             WHERE t.document_id = d.id) AS values,
         (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunks,
-        (SELECT max(token_count) FROM chunks c WHERE c.document_id = d.id) AS most_tokens
+        (SELECT coalesce(max(token_count), 0) FROM chunks c WHERE c.document_id = d.id)
+            AS most_tokens
     FROM documents d WHERE d.id = :id"""
 
 

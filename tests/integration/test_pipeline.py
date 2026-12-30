@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from dbutil import Rows
 from pdfutil import write_pdf
-from sqlalchemy import Engine, Table, text
+from sqlalchemy import Engine, Table, event, text
 from sqlalchemy.exc import IntegrityError
 
 from filinglens import chunking
@@ -39,20 +39,27 @@ def fake_page(page_no: int, year: int) -> ParsedPage:
     """A heading, a sentence and a table with two rows, all of them also printed."""
     blocks = [
         TextBlock("section_header", f"Mango sales {year}", box(50, 50), is_furniture=False),
-        TextBlock("text", f"We sold {year} mangoes.", box(50, 70), is_furniture=False),
+        TextBlock("text", f"Page {page_no}: {year} mangoes.", box(50, 70), is_furniture=False),
         TextBlock("text", "(In ₹ crore)", box(50, 90), is_furniture=False),
     ]
-    rows = [["Particulars", str(year)], ["Mangoes", "1,234.50"], ["Pears", "-"]]
+    rows = [["Particulars", str(year)], ["Mangoes", f"1,234.{page_no:02}"], ["Pears", "-"]]
+    return printed_page(page_no, blocks, rows)
+
+
+def printed_page(
+    page_no: int, blocks: Sequence[TextBlock], rows: Sequence[list[str]]
+) -> ParsedPage:
+    """The blocks and a table below them. A label that begins with a space is indented."""
     cells = tuple(
         TableCell(
             row,
             col,
             1,
             1,
-            content,
+            content.strip(),
             row == 0,
             row > 0 and col == 0,
-            box(50 + 200 * col, 110 + 20 * row),
+            box(50 + 200 * col + 10 * content.startswith(" "), 110 + 20 * row),
         )
         for row, line in enumerate(rows)
         for col, content in enumerate(line)
@@ -64,12 +71,12 @@ def fake_page(page_no: int, year: int) -> ParsedPage:
         for content, place in printed
         for i, word in enumerate(content.split())
     )
-    table = TableBlock("table", box(50, 110, 300), len(rows), 2, cells)
+    table = TableBlock("table", BBox(50, 110, 350, 100 + 20 * len(rows)), len(rows), 2, cells)
     return ParsedPage(
         page_no=page_no,
         width_pt=600.0,
         height_pt=800.0,
-        blocks=(*blocks, dataclasses.replace(table, bbox=BBox(50, 110, 350, 160))),
+        blocks=(*blocks, *([table] if rows else [])),
         raw_text=" ".join(word.text for word in words),
         words=words,
         dropped_repeats=0,
@@ -86,6 +93,26 @@ def filing(year: int = 2026) -> ParsedDocument:
     return ParsedDocument((pages[0], FAILED_PAGE, *pages[2:]))
 
 
+def varied_filing() -> ParsedDocument:
+    """No field has the same value in every row, or a lost one would not be noticed."""
+    heading = TextBlock("section_header", "Standalone fruit sales", box(50, 50), is_furniture=False)
+    unit = TextBlock("text", "(In \u20b9 crore)", box(50, 90), is_furniture=False)
+    fruit = [["Particulars", "2026"], ["Fruit", ""], [" Mangoes", "12"], [" Growth (%)", "3.5"]]
+    second = printed_page(2, [heading, unit], fruit)
+    # The label of the last row is not printed, and docling lost the number of the heading.
+    words = [*second.words[:-3], second.words[-1], Word("7", BBox(300, 50, 320, 60))]
+    alone = TextBlock("text", "Only a sentence.", box(50, 50), is_furniture=False)
+    return ParsedDocument(
+        (
+            fake_page(1, 2026),
+            dataclasses.replace(second, words=tuple(words), raw_text="Standalone 7 2026 12 3.5"),
+            printed_page(3, [], [["Vegetables", "2025"], ["Leeks", "N/A"]]),
+            dataclasses.replace(FAILED_PAGE, page_no=4),
+            printed_page(5, [alone], []),
+        )
+    )
+
+
 def token_spans(content: str) -> list[tuple[int, int]]:
     spans, start = [], 0
     for word in content.split():
@@ -96,8 +123,10 @@ def token_spans(content: str) -> list[tuple[int, int]]:
 
 
 def fake_embed(texts: Sequence[str], beat: Beat) -> list[list[float]]:
+    """Another vector for every text."""
     beat()
-    return [[float(len(content))] + [0.0] * 383 for content in texts]
+    digests = [hashlib.sha256(content.encode()).digest() for content in texts]
+    return [[float(number) for number in digest * 12] for digest in digests]
 
 
 def no_download() -> None:
@@ -157,7 +186,7 @@ def test_the_whole_filing_is_stored(db: Engine, document_id: int) -> None:
         (
             "Mangoes",
             "2026",
-            Decimal("1234.50"),
+            Decimal("1234.01"),
             "number",
             [],
             "Mango sales 2026",
@@ -167,6 +196,124 @@ def test_the_whole_filing_is_stored(db: Engine, document_id: int) -> None:
         ),
         ("Pears", "2026", None, "dash", [], "Mango sales 2026", "(In ₹ crore)", 10**7, 2),
     ]
+
+
+def test_every_field_is_stored_in_its_own_row(db: Engine, document_id: int) -> None:
+    whole = prepare(varied_filing, 2, token_spans, fake_embed, lambda: None)
+    index_document(db, document_id, "f1", lambda: whole)
+
+    pages = query(
+        db,
+        "SELECT page_no, text, raw_text, width_pt, height_pt, numeric_recall, flags"
+        " FROM document_pages ORDER BY 1",
+    )
+    assert pages == [
+        (
+            page.page_no,
+            checked.text,
+            page.raw_text,
+            page.width_pt,
+            page.height_pt,
+            checked.numeric_recall,
+            list(page.flags),
+        )
+        for checked in whole.pages
+        for page in [checked.page]
+    ]
+    places = [
+        (checked.page.page_no, number)
+        for checked, found in zip(whole.pages, whole.tables, strict=True)
+        for number in range(len(found))
+    ]
+    tables = [table for found in whole.tables for table in found]
+    rows = query(
+        db,
+        "SELECT table_index, page_no, title, bbox, n_rows, n_cols, cells, unit_raw,"
+        " unit_multiplier, basis, basis_raw, flags FROM extracted_tables ORDER BY 1",
+    )
+    assert rows == [
+        (
+            index,
+            page_no,
+            table.title,
+            dataclasses.asdict(table.block.bbox),
+            table.block.n_rows,
+            table.block.n_cols,
+            [dataclasses.asdict(cell) for cell in table.block.cells],
+            table.unit_raw,
+            table.unit_multiplier,
+            table.basis,
+            table.basis_raw,
+            list(table.block.flags),
+        )
+        for index, ((page_no, _), table) in enumerate(zip(places, tables, strict=True))
+    ]
+    values = query(
+        db,
+        "SELECT table_index, row_index, col_index, row_label, row_path, column_header, raw_value,"
+        " value, value_kind, unit_override, unchecked_reasons"
+        " FROM table_values JOIN extracted_tables t ON t.id = table_id ORDER BY 1, 2, 3",
+    )
+    assert values == [
+        (
+            index,
+            value.row_index,
+            value.col_index,
+            value.row_label,
+            list(value.row_path),
+            value.column_header,
+            value.raw_value,
+            value.value,
+            value.value_kind,
+            value.unit_override,
+            list(value.unchecked_reasons),
+        )
+        for index, table in enumerate(tables)
+        for value in table.values
+    ]
+    chunks = query(
+        db,
+        "SELECT chunk_index, c.page_no, kind, table_index, content, context_prefix, char_start,"
+        " char_end, bboxes, token_count, embedding::real[]"
+        " FROM chunks c LEFT JOIN extracted_tables t ON t.id = table_id ORDER BY 1",
+    )
+    assert chunks == [
+        (
+            index,
+            chunk.page_no,
+            "text" if chunk.table_no is None else "table",
+            None if chunk.table_no is None else places.index((chunk.page_no, chunk.table_no)),
+            chunk.content,
+            chunk.context_prefix,
+            chunk.char_start,
+            chunk.char_end,
+            [dataclasses.asdict(bbox) for bbox in chunk.bboxes],
+            chunk.token_count,
+            fake_embed([chunk.embedded_text], lambda: None)[0],
+        )
+        for index, chunk in enumerate(whole.chunks)
+    ]
+
+
+def test_the_final_transaction_sends_one_insert_for_each_table(
+    db: Engine, document_id: int
+) -> None:
+    # By default SQLAlchemy starts a new one for every row that has other empty fields.
+    sent = []
+
+    def note(connection: Any, cursor: Any, statement: str, *more: Any) -> None:
+        sent.append(statement.split()[:3])
+
+    event.listen(db, "before_cursor_execute", note)
+
+    index_document(
+        db,
+        document_id,
+        "f1",
+        lambda: prepare(varied_filing, 2, token_spans, fake_embed, lambda: None),
+    )
+
+    assert [words[2] for words in sent if words[0] == "INSERT"] == [*STORED[1:]]
 
 
 def test_every_chunk_is_a_piece_of_its_page(db: Engine, document_id: int) -> None:
@@ -183,18 +330,6 @@ def test_every_chunk_is_a_piece_of_its_page(db: Engine, document_id: int) -> Non
     assert {row[1] for row in order} == {1, *range(3, 22)}
     places = "SELECT c.page_no = t.page_no FROM chunks c JOIN extracted_tables t ON t.id = table_id"
     assert query(db, places) == [(True,)] * 20
-
-
-def test_each_chunk_has_its_own_vector(db: Engine, document_id: int) -> None:
-    index_document(db, document_id, "f1", prepared)
-
-    rows = query(
-        db,
-        "SELECT context_prefix || E'\\n' || content, (embedding::real[])[1],"
-        " vector_dims(embedding) FROM chunks",
-    )
-    assert rows
-    assert all((len(content), 384) == (first, size) for content, first, size in rows)
 
 
 def test_a_filing_that_is_already_stored_is_skipped(db: Engine, document_id: int) -> None:
@@ -386,6 +521,27 @@ def test_another_filing_is_not_touched(
     after = stored(db)
     for name in STORED[1:]:
         assert set(map(str, before[name])) < set(map(str, after[name]))
+
+
+def test_the_metrics_count_what_is_there() -> None:
+    whole = prepare(varied_filing, 2, token_spans, fake_embed, lambda: None)
+
+    del whole.metrics["seconds"]
+    assert whole.metrics == {
+        "pages": 5,
+        "tables": 3,
+        "values": 5,
+        "unchecked_numbers": 1,
+        "chunks": 4,
+        "flags": {
+            "low_text": 3,
+            "numeric_loss": 1,
+            "parse_failed": 1,
+            "possible_continuation": 1,
+            "unchecked_numbers": 1,
+            "window_edge": 2,
+        },
+    }
 
 
 def test_the_work_is_measured_and_gives_signs_of_life() -> None:

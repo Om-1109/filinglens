@@ -62,8 +62,10 @@ class Embedder:
     ) -> list[list[float]]:
         """One normalized vector for each text, in the same order. No instruction is added."""
         lengths = [len(self.token_spans(text)) + SPECIAL_TOKENS for text in texts]
-        if max(lengths, default=0) > MAX_TOKENS:
-            raise TextTooLongError(f"a text has {max(lengths)} tokens, the limit is {MAX_TOKENS}")
+        # The model would cut a longer text without an error.
+        limit = min(MAX_TOKENS, self._model.max_seq_length or MAX_TOKENS)
+        if max(lengths, default=0) > limit:
+            raise TextTooLongError(f"a text has {max(lengths)} tokens, the limit is {limit}")
         # Texts of the same length together: short ones are padded to the longest of their batch.
         order = sorted(range(len(texts)), key=lengths.__getitem__)
         vectors: list[list[float]] = [[]] * len(texts)
