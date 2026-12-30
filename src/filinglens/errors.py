@@ -5,6 +5,10 @@ class ManifestError(Exception):
     """The manifest, or a PDF it names, cannot be used."""
 
 
+class ConfigError(Exception):
+    """A setting is missing or wrong."""
+
+
 class PermanentError(Exception):
     """A retry gives the same result, so the job fails at once."""
 

@@ -64,19 +64,28 @@ def index_fingerprint(options: ParseOptions) -> str:
 
 
 def index_document(
-    engine: Engine, document_id: int, fingerprint: str, work: Callable[[], Prepared]
+    engine: Engine,
+    document_id: int,
+    fingerprint: str,
+    work: Callable[[], Prepared],
+    finish: Callable[[Session, dict[str, Any]], None],
 ) -> bool:
-    """Store the filing, unless it is already stored with this fingerprint."""
+    """Store the filing, unless it is already stored with this fingerprint.
+
+    `finish` gets the metrics. It runs in the final transaction, before anything is written: if
+    it raises an error, nothing changes.
+    """
     with Session(engine) as session:
         stored = session.scalars(
             select(models.Document.index_fingerprint).where(models.Document.id == document_id)
         ).one()
-    if stored == fingerprint:
-        return False
-    prepared = work()  # takes minutes, so no transaction is open here
+    # Takes minutes, so no transaction is open here.
+    prepared = None if stored == fingerprint else work()
     with Session(engine) as session, session.begin():
-        store(session, document_id, prepared, fingerprint)
-    return True
+        finish(session, prepared.metrics if prepared else {})
+        if prepared:
+            store(session, document_id, prepared, fingerprint)
+    return prepared is not None
 
 
 def prepare(

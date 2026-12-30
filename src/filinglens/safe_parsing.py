@@ -73,8 +73,12 @@ def parse_document(
     cache_dir: Path = CACHE_DIR,
     download: Callable[[], None] = download_models,
     load_parser: LoadParser = load_docling,
+    beat: Callable[[], None] = lambda: None,
 ) -> ParsedDocument:
-    """Return every page of the PDF. Raise a PermanentError or a TemporaryError."""
+    """Return every page of the PDF. Raise a PermanentError or a TemporaryError.
+
+    `beat` is called several times a second. An exception from it ends the child too.
+    """
     folder = cache_dir / expected_sha256 / parse_fingerprint(options)
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
@@ -95,7 +99,7 @@ def parse_document(
     child.start()
     sender.close()  # so that the end of the child ends the pipe
     try:
-        pages = _wait(child, receiver, pdf.name, settings)
+        pages = _wait(child, receiver, pdf.name, settings, beat)
     finally:
         child.kill()
         child.join()
@@ -103,10 +107,17 @@ def parse_document(
     return _collect(pdf.name, folder, pages, options.window_pages)
 
 
-def _wait(child: SpawnProcess, receiver: Connection, name: str, settings: Settings) -> int:
+def _wait(
+    child: SpawnProcess,
+    receiver: Connection,
+    name: str,
+    settings: Settings,
+    beat: Callable[[], None],
+) -> int:
     """Return the page count once every window is in the cache."""
     deadline = time.monotonic() + settings.parse_window_timeout_s
     while True:
+        beat()
         memory = proc_mb(Path(f"/proc/{child.pid}/status"))
         used_mb = memory.get("VmRSS", 0) + memory.get("VmSwap", 0)
         if used_mb > settings.parse_memory_limit_mb:
@@ -172,6 +183,8 @@ def _child(
     load_parser: LoadParser,
 ) -> None:
     _die_with_parent(parent_pid)
+    # Ctrl+C in a terminal reaches this process too. The parent decides what happens then.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         sender.send(
             _parse_missing_windows(

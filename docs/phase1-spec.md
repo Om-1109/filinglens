@@ -336,7 +336,14 @@ Worker
 - Permanent errors fail at once: not a PDF, encrypted, hash mismatch, over
   limits. Temporary errors retry: timeout, memory, DB connection.
 - SIGINT/SIGTERM: stop claiming, kill the child, return the job to queued and
-  give back the attempt.
+  give back the attempt. A final write that has begun is finished first. A second signal ends the
+  process at once, and the job is free again when its lease ends.
+- A worker ends when no job is queued or running. It waits for jobs that are due later and for
+  jobs of other workers, because nobody else would take over the job of a killed worker.
+- If the lease cannot be renewed because the database is away, the work goes on: the token is
+  checked before anything is written.
+- error_message and the log never hold text of a filing. docling's own message can quote it, and
+  Postgres repeats a refused row, so only their kind and the place in the code are kept.
 - One failed document never stops the others. Default is one worker. On an 11 GB
   machine run only one: two 6 GB parse children do not fit.
 
@@ -344,7 +351,10 @@ Worker
 filinglens manifest check [--write-hashes]  (fills empty hashes only)
 filinglens ingest [--company SYMBOL] [--retry-failed]  (manifest check, sync, enqueue,
                           drain; stops before sync if the check reports any error)
-filinglens worker        (drain the queue only)
+                          A filing that failed with the same fingerprint is not tried
+                          again without --retry-failed, but it is reported and the exit
+                          code is 1. --company limits the new jobs, not the drain.
+filinglens worker        (drain the queue only; exit code 1 if a job failed or is left)
 filinglens stats         (per company + totals: documents, pages, chunks, tables,
                           values, unchecked numbers, failed jobs, flag counts,
                           unknown-basis tables)
@@ -629,7 +639,7 @@ docling's cells are a claim. The PDF's own words and their places are the eviden
   header. changed_number: the PDF prints it with another sign or with brackets.
   A dash or NA that is contradicted stays what it is, with the reason.
 - unchecked_numbers flags a table with an unchecked number. The count per document is saved in the
-  job's metrics, which stats adds up.
+  job's metrics. stats counts the stored values themselves.
 - A section title is stored in row_path only for the rows that surely belong to it: until the
   indentation ends, until the title's own total ("Total expenses"), or until the next title in the
   middle of the table. After that the section is unsure, so the title is left out and the numbers
