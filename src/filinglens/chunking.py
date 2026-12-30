@@ -22,7 +22,7 @@ from filinglens.units import read_unit
 MAX_TOKENS = 450  # of prefix and content together, special tokens included
 SPECIAL_TOKENS = 2  # [CLS] and [SEP]
 MAX_PREFIX_TOKENS = 150
-MAX_ROW_TOKENS = 408  # of a row that is not cut: at least 40 are left for its context
+MAX_ROW_TOKENS = MAX_TOKENS - SPECIAL_TOKENS - 40  # of a row that is not cut; 40 for its context
 LEAD_TOKENS = 50  # so much text right before a table moves into the table's first chunk
 MAX_LEAD_TOKENS = 100
 MAX_ROW_LABEL_TOKENS = 40
@@ -69,6 +69,8 @@ def chunk_document(
     chunks: list[Chunk] = []
     path: tuple[str, ...] = ()
     for page, found in zip(pages, tables, strict=True):
+        if "parse_failed" in page.page.flags:
+            path = ()  # it may have had another heading
         groups = _groups(page, path)
         if groups:
             path = groups[-1].path
@@ -250,17 +252,21 @@ class _PageCutter:
         rows = list(self._rows(placed))
         sizes = [self._count(self._text[start:end]) for start, end in rows]
         spanned, titles = _spanned_rows(table), _title_rows(table)
-        path = group.path
-        if table.title and (not path or _one_line(path[-1]) != _one_line(table.title)):
-            path = (_one_line(table.title),)  # found by its place on the page, so it is surer
+        path, sentence = group.path, lead.sentence if lead else ""
+        # The title was found by its place on the page. It is surer than the last heading of the
+        # text, but not than the heading of the sentence that names the table.
+        if table.title and not (
+            path and (sentence or _one_line(path[-1]) == _one_line(table.title))
+        ):
+            path = (_one_line(table.title),)
         first = 0
         while first < len(rows):
             context = _Context(path, unit=table.unit_raw, columns=_columns(table, first))
             start = rows[first][0]
             if lead and first == 0:
                 start = lead.start
-            elif lead:
-                context = replace(context, sentence=lead.sentence)
+            else:
+                context = replace(context, sentence=sentence)
             prefix = self._fit(context, MAX_PREFIX_TOKENS)
             room = MAX_TOKENS - SPECIAL_TOKENS - self._count(prefix)
             used = [self._count(self._text[start : rows[first][0]])]
@@ -273,7 +279,7 @@ class _PageCutter:
                 # it, if any, go with its first piece.
                 if stop == first or not sizes[stop] <= MAX_ROW_TOKENS < used[-1] + sizes[stop]:
                     boxes = [*_lead_boxes(lead, start), _row_box(table, range(first, stop + 1))]
-                    yield from self._cut_row(number, start, rows[stop], context, boxes)
+                    yield from self._cut_row(number, start, rows[stop], context, sentence, boxes)
                     first = stop + 1
                     continue
             elif stop < len(rows):
@@ -290,7 +296,13 @@ class _PageCutter:
             start += len(line) + 1
 
     def _cut_row(
-        self, number: int, start: int, row: tuple[int, int], context: _Context, boxes: list[BBox]
+        self,
+        number: int,
+        start: int,
+        row: tuple[int, int],
+        context: _Context,
+        sentence: str,
+        boxes: list[BBox],
     ) -> Iterator[Chunk]:
         """A row that does not fit with its whole context, and the header rows right above it.
 
@@ -312,6 +324,7 @@ class _PageCutter:
             last_col = self._text.count("\t", begin, max(right, begin))
             piece = replace(
                 context,
+                sentence=sentence if left > start else context.sentence,
                 columns=context.columns[first_col : last_col + 1],
                 row=label if left > begin else "",
             )
@@ -367,7 +380,13 @@ def _columns(table: InterpretedTable, row: int) -> tuple[str, ...]:
     rows = set(takewhile(table.header_rows.__contains__, range(nearest, -1, -1)))
     heads = [cell for cell in table.block.cells if cell.row in rows and cell.text.strip()]
     heads.sort(key=lambda head: head.row)
-    unproven = {v.col_index for v in table.values if "column" in v.unchecked_reasons}
+    # Two numbers in one cell can come from two columns.
+    is_merged = "merged_values" in table.block.flags
+    unproven = {
+        value.col_index
+        for value in table.values
+        if "column" in value.unchecked_reasons or (is_merged and value.value_kind == "unparsed")
+    }
     return tuple(
         ""
         if col in unproven

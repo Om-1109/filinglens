@@ -1,13 +1,14 @@
 """Cutting the text of a filing into chunks: made-up pages and a tokenizer that counts words."""
 
+import dataclasses
 import random
 import re
 
 import pytest
 from chunkutil import chunked, grid, random_page, spans
-from tableutil import CRORE, HEADER, changed, heading, page, printed, text
+from tableutil import CRORE, HEADER, changed, heading, joined, page, printed, swapped, text
 
-from filinglens.chunking import MAX_TOKENS, Chunk
+from filinglens.chunking import MAX_TOKENS, Chunk, ChunkTooLongError
 from filinglens.quality import CheckedPage
 from filinglens.types import TableBlock, TextBlock
 
@@ -65,6 +66,16 @@ def test_headings_printed_together_are_one_path_that_goes_on_on_the_next_page() 
         (2, "Report > Staff"),
         (2, "Sales"),
     ]
+
+
+def test_a_heading_does_not_go_on_over_a_page_that_could_not_be_read() -> None:
+    failed = dataclasses.replace(page(), flags=("parse_failed",))
+
+    _, chunks = chunked(
+        page(heading("Staff", 50), text("Nobody left.", 70)), failed, page(text("A fine.", 50))
+    )
+
+    assert [chunk.context_prefix for chunk in chunks] == ["Staff", ""]
 
 
 def test_long_text_is_cut_at_the_end_of_a_sentence() -> None:
@@ -130,6 +141,20 @@ def test_the_title_found_on_the_page_wins_over_the_last_heading_of_the_text() ->
     (chunk,) = chunks_of(heading("Fruit sales", 150), other, printed(SALES))[-1:]
 
     assert chunk.context_prefix.split("\n")[0] == "Fruit sales"
+
+
+def test_the_heading_of_the_sentence_that_names_a_table_wins_over_a_nearer_one() -> None:
+    # Two columns of text over a wide table. The left one ends lower but is about something else.
+    left = [heading("Staff", 170), text("Nobody left.", 180)]
+    right = [
+        text("Fruit sales", 120, left=200, label="section_header"),
+        text("The sales are as follows:", 140, left=200),
+    ]
+
+    chunks = chunks_of(*left, *right, printed(SALES))
+
+    assert chunks[-1].table_no == 0
+    assert chunks[-1].context_prefix.split("\n")[0] == "Fruit sales"
 
 
 def test_invisible_characters_of_the_layout_program_do_not_hide_that_two_titles_are_one() -> None:
@@ -205,6 +230,28 @@ def test_a_column_without_a_sure_heading_has_an_empty_entry() -> None:
     assert chunk.context_prefix == "Columns: Particulars | 2026 | "
 
 
+def test_a_heading_that_the_page_does_not_prove_is_not_in_the_prefix() -> None:
+    # docling stretched "Group" over the next column, which has no heading.
+    table = printed([["Particulars", "Group", "", "Company"], ["Mangoes", "5", "6", "7"]])
+
+    (chunk,) = chunks_of(changed(table, "Group", col_span=2))
+
+    assert chunk.context_prefix == "Columns: Particulars |  |  | Company"
+
+
+def test_a_table_with_a_misplaced_number_has_no_column_headings_in_its_prefix() -> None:
+    (chunk,) = chunks_of(swapped(printed(SALES), "5", "6"))
+
+    assert chunk.context_prefix == ""
+
+
+def test_a_column_with_the_numbers_of_two_columns_has_no_heading_in_the_prefix() -> None:
+    (chunk,) = chunks_of(joined(printed(SALES), "5", "6"))
+
+    assert "Mangoes\t5 6\t" in chunk.content
+    assert chunk.context_prefix == "Columns: Particulars |  | 2025"
+
+
 def test_a_wide_row_is_cut_by_columns_and_each_piece_has_its_label_and_headers() -> None:
     kinds = [f"Kind {i}" for i in range(12)]
     table = grid([["Fruit", *kinds], ["Mangoes", *([" ".join(["ripe fruit"] * 45)] * 12)]])
@@ -220,6 +267,18 @@ def test_a_wide_row_is_cut_by_columns_and_each_piece_has_its_label_and_headers()
     assert [name for names in named for name in names] == kinds
 
 
+def test_every_later_piece_of_the_first_row_has_the_sentence_that_names_the_table() -> None:
+    table = grid([["Name", "Risk", "Answer"], ["Fakeco", SENTENCE * 25, SENTENCE * 25]])
+
+    chunks = chunks_of(heading("Risks", 100), text("The risks are as follows:", 150), table)
+
+    assert len(chunks) > 1
+    assert chunks[0].content.startswith("Risks\nThe risks are as follows:\nName\tRisk")
+    assert "follows:" not in chunks[0].context_prefix
+    for chunk in chunks[1:]:
+        assert chunk.context_prefix.startswith("Risks\nThe risks are as follows:\nColumns: ")
+
+
 def test_a_long_row_has_a_shorter_prefix_before_it_is_cut() -> None:
     wide = [f"Heading of column {i}" for i in range(20)]
     row = ["Mangoes " * 380, *["5"] * 19]
@@ -231,8 +290,9 @@ def test_a_long_row_has_a_shorter_prefix_before_it_is_cut() -> None:
     assert "Row:" not in chunks[1].context_prefix
 
 
-def test_a_heading_too_long_for_the_prefix_is_left_out_whole() -> None:
-    long = "Mangoes and pears " * 100
+@pytest.mark.parametrize("repeats", [51, 100])
+def test_a_heading_too_long_for_the_prefix_is_left_out_whole(repeats: int) -> None:
+    long = "Mangoes and pears " * repeats  # 153 tokens or more
 
     chunks = chunks_of(heading(long.strip(), 50), heading("Staff", 70), text("Nobody left.", 90))
 
@@ -258,6 +318,15 @@ def test_a_table_belongs_to_its_chunk_also_if_the_order_of_the_blocks_changed() 
 
     assert [chunk.content.split("\n")[1] for chunk in chunks] == ["Ships\t1\t2", "Mangoes\t5\t6"]
     assert [chunk.table_no for chunk in chunks] == [1, 0]
+
+
+def test_a_chunk_that_the_model_would_cut_is_an_error() -> None:
+    # A tokenizer that finds more tokens in the prefix and the content together than in each alone.
+    def odd(content: str) -> list[tuple[int, int]]:
+        return spans(content) * (1 + content.startswith("Sales\nSales\nMangoes"))
+
+    with pytest.raises(ChunkTooLongError, match="page 1: 454 tokens from character 0"):
+        chunked(page(heading("Sales", 50), text("Mangoes " * 224, 70)), token_spans=odd)
 
 
 @pytest.mark.parametrize("seed", range(20))

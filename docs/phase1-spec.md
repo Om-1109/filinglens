@@ -225,8 +225,11 @@ Parsing
 Page text
 - text = body blocks in reading order joined by newlines. Tables are rendered in
   place, one row per line, cells separated by TAB.
-- Reading order is docling's, except that a block goes before an earlier one that it stands wholly
-  above in the same columns, together with the headings right over it.
+- Reading order is docling's with one repair, because docling can return the bottom of a page before
+  the top of its right column: a block goes before an earlier one that it stands wholly above in the
+  same columns. Blocks that docling returned one after the other in the same columns move together or
+  not at all, so that no list is torn apart. A heading right over the earlier block stays with it. A
+  page whose words are printed sideways keeps docling's order.
 - Four or more dots in a row, from an entry of a table of contents to its page number, become "...".
 - raw_text = text layer read with pypdfium2, independent of docling layout.
 - Remove NUL characters before computing any offset.
@@ -293,14 +296,18 @@ Chunking
   No overlap. A piece without a sentence end is split at a space, or else between two tokens.
 - Table chunks hold whole rows. If one row is too long, shorten the prefix
   first, then split by columns and repeat the row label in the prefix.
-- The heading path has the headings printed right after each other, and goes on over a page break.
-  docling does not say which heading is above which, so no deeper path is made up.
+- The heading path has the headings printed right after each other. It goes on over a page break, but
+  not over a page that could not be parsed. docling does not say which heading is above which, so no
+  deeper path is made up.
+- For a table, its title found on the page replaces the path, unless a sentence right before the table
+  names it: then the heading of that sentence is surer.
 - A heading, unit line, caption or "... as follows:" right before a table belongs to the table's
   first chunk. That sentence is in the prefix of its other chunks.
 - The prefix has at most 150 tokens. Parts are left out whole, never cut: first the outer headings,
   then the sentence, then the last columns, then the path.
 - No column headings in the prefix if they may be wrong: for a column whose values have the reason
-  column, and for a table with the flag misplaced_number.
+  column, for one with unparsed values in a table with the flag merged_values, and for a whole table
+  with the flag misplaced_number.
 - Every token of page.text is in exactly one chunk. A run over the limit is an error, never a cut.
 
 Embeddings

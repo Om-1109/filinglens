@@ -4,7 +4,7 @@ import math
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
 from filinglens.errors import InvalidTableError
@@ -77,7 +77,8 @@ def _check_page(
         flags.append("low_text")
     if recall is not None and recall < MIN_NUMERIC_RECALL:
         flags.append("numeric_loss")
-    placed = _place(_in_reading_order(block for block in blocks if _is_body(block, running)))
+    body = [block for block in blocks if _is_body(block, running)]
+    placed = _place(body if _is_sideways(page) else _in_reading_order(body))
     return CheckedPage(
         page=replace(page, blocks=blocks, flags=tuple(flags)),
         text="\n".join(_shown_text(each.block) for each in placed),
@@ -112,28 +113,71 @@ def _without_digits(text: str) -> str:
     return re.sub(r"\d+", "", fold(text)).lower()
 
 
-def _in_reading_order(blocks: Iterable[TextBlock | TableBlock]) -> list[TextBlock | TableBlock]:
-    """Put a block before an earlier one that it stands wholly above, in the same columns.
+def _is_sideways(page: ParsedPage) -> bool:
+    """Most words are taller than wide, so what stands above is not what is read before."""
+    boxes = [word.bbox for word in page.words if word.bbox and len(word.text) > 3]
+    return sum(box.b - box.t > box.r - box.l for box in boxes) * 2 > len(boxes)
+
+
+def _in_reading_order(blocks: Sequence[TextBlock | TableBlock]) -> list[TextBlock | TableBlock]:
+    """Put the blocks that docling returned too late before the one they stand above.
 
     docling can return the bottom of a page before the top of its right column. That text would
     get the heading of another section. Headings right over the later block stay with it.
     """
-    ordered: list[TextBlock | TableBlock] = []
-    for block in blocks:
-        place = next(
-            (index for index, other in enumerate(ordered) if _is_over(block, other)), len(ordered)
-        )
-        while 0 < place < len(ordered) and (
-            is_heading(ordered[place - 1]) and _is_over(block, ordered[place - 1])
+    late = _late_blocks(blocks)
+    ordered: list[int] = []
+    for number, block in enumerate(blocks):
+        place = next((at for at, other in enumerate(ordered) if number in late[other]), None)
+        if place is None:
+            ordered.append(number)
+            continue
+        while (
+            place
+            and is_heading(heading := blocks[ordered[place - 1]])
+            and _is_over(heading, blocks[ordered[place]])
+            and _is_above(block, heading)
         ):
             place -= 1
-        ordered.insert(place, block)
-    return ordered
+        ordered.insert(place, number)
+    return [blocks[number] for number in ordered]
+
+
+def _late_blocks(blocks: Sequence[TextBlock | TableBlock]) -> list[set[int]]:
+    """For each block, the later ones that belong before it: above it and in its columns.
+
+    Blocks that docling returned one after the other in the same columns move together or not at
+    all. A list would be torn apart if only its first column stands above another block.
+    """
+    runs: list[list[int]] = []
+    column = None
+    for number, block in enumerate(blocks):
+        if column and _share_width(column, block.bbox):
+            runs[-1].append(number)
+            left, right = min(column.l, block.bbox.l), max(column.r, block.bbox.r)
+            column = replace(column, l=left, r=right)
+        else:
+            runs.append([number])
+            column = block.bbox
+    late: list[set[int]] = []
+    for number, block in enumerate(blocks):
+        above = [[i for i in run if i > number and _is_above(blocks[i], block)] for run in runs]
+        late.append(
+            {i for run in above if all(_is_over(blocks[i], block) for i in run) for i in run}
+        )
+    return late
 
 
 def _is_over(block: TextBlock | TableBlock, other: TextBlock | TableBlock) -> bool:
-    a, b = block.bbox, other.bbox
-    return min(a.r, b.r) - max(a.l, b.l) > SHARED_WIDTH_PT and a.b <= b.t + OVERLAP_PT
+    return _is_above(block, other) and _share_width(block.bbox, other.bbox)
+
+
+def _is_above(block: TextBlock | TableBlock, other: TextBlock | TableBlock) -> bool:
+    return block.bbox.b <= other.bbox.t + OVERLAP_PT
+
+
+def _share_width(a: BBox, b: BBox) -> bool:
+    return min(a.r, b.r) - max(a.l, b.l) > SHARED_WIDTH_PT
 
 
 def is_heading(block: TextBlock | TableBlock) -> bool:

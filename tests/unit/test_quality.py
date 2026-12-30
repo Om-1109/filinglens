@@ -83,8 +83,10 @@ def test_two_cells_in_one_position_are_both_kept() -> None:
     assert body_text(page(table(cell(0, 0, "one"), cell(0, 0, "two")))) == "one two\t\n\t"
 
 
-def box(content: str, left: float, top: float, bottom: float, label: str = "text") -> TextBlock:
-    return TextBlock(label, content, BBox(left, top, left + 250, bottom), False)
+def box(
+    content: str, left: float, top: float, bottom: float, label: str = "text", width: float = 250
+) -> TextBlock:
+    return TextBlock(label, content, BBox(left, top, left + width, bottom), False)
 
 
 def test_the_top_of_the_right_column_comes_before_its_bottom() -> None:
@@ -101,6 +103,60 @@ def test_blocks_that_are_not_wrongly_ordered_stay_where_docling_put_them() -> No
     blocks = [box("One", 300, 400, 500), box("Two", 10, 50, 90), box("Three", 10, 85, 120)]
 
     assert body_text(page(*blocks)) == "One\nTwo\nThree"
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [("section_header", "Total 5\nLeases\nRent"), ("text", "Leases\nTotal 5\nRent")],
+)
+def test_a_heading_stays_with_the_block_right_below_it(label: str, expected: str) -> None:
+    # The total is above the heading, but only the wide block below shares its columns.
+    title = box("Leases", 300, 400, 420, label, width=50)
+    below, total = box("Rent", 300, 430, 700), box("Total 5", 500, 380, 390, width=50)
+
+    assert body_text(page(title, below, total)) == expected
+
+
+def test_a_heading_at_the_end_of_the_left_column_goes_on_at_the_top_of_the_right_one() -> None:
+    title = box("Leases", 10, 600, 610, "section_header")
+    bottom, top = box("Sales", 300, 430, 700), box("Rent goes on here", 300, 50, 390)
+
+    assert body_text(page(title, bottom, top)) == "Leases\nRent goes on here\nSales"
+
+
+def test_a_third_column_does_not_stop_the_repair_of_the_second() -> None:
+    bottom, top = box("Bottom", 300, 400, 700), box("Top", 300, 50, 390)
+
+    assert body_text(page(bottom, top, box("Right", 600, 50, 100))) == "Top\nBottom\nRight"
+
+
+def test_a_unit_line_between_a_heading_and_its_table_stays_there() -> None:
+    title = box("Leases", 300, 400, 420, "section_header", width=50)
+    below, unit = box("Rent", 300, 430, 700), box("(In crore)", 500, 420, 430, width=50)
+
+    assert body_text(page(title, below, unit)) == "Leases\n(In crore)\nRent"
+
+
+def test_a_list_is_not_torn_apart() -> None:
+    # The note reaches below the first column of the list only.
+    note = box("Note", 10, 700, 710, width=310)
+    fruits = [
+        box("Fruit and price", 300, 80, 90),
+        box("Mangoes", 300, 100, 110, width=50),
+        box("five", 400, 100, 110, width=50),
+        box("Pears", 300, 120, 130, width=50),
+        box("six", 400, 120, 130, width=50),
+    ]
+
+    assert body_text(page(note, *fruits)) == "Note\nFruit and price\nMangoes\nfive\nPears\nsix"
+
+
+def test_a_page_printed_sideways_keeps_the_order_of_docling() -> None:
+    # Read from the bottom to the top, so the number stands above its label.
+    label, number = box("Mangoes", 100, 500, 540, width=8), box("1,234", 100, 100, 130, width=8)
+    words = tuple(Word(each.text, each.bbox) for each in (label, number))
+
+    assert body_text(page(label, number, words=words)) == "Mangoes\n1,234"
 
 
 def test_a_header_or_footer_on_one_page_only_stays_in_the_text() -> None:

@@ -74,3 +74,23 @@ def test_a_download_that_failed_leaves_no_folder(
 
     # Or else the next run would load half a model.
     assert list(tmp_path.iterdir()) == []
+
+
+def test_two_downloads_at_once_do_not_disturb_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def download(repo: str, *, revision: str, cache_folder: str, device: str) -> None:
+        files = Path(cache_folder, f"models--{repo.replace('/', '--')}", "snapshots", revision)
+        files.mkdir(parents=True)
+        (files / "config.json").write_text("second")
+        # Meanwhile another process is done.
+        done = tmp_path / f"{repo.rpartition('/')[2]}-{revision[:8]}"
+        done.mkdir()
+        (done / "config.json").write_text("first")
+
+    monkeypatch.setattr(embedding, "SentenceTransformer", download)
+
+    folder = local_model(tmp_path)
+
+    assert list(tmp_path.iterdir()) == [folder]
+    assert (folder / "config.json").read_text() == "first"

@@ -6,7 +6,7 @@ uv run python scripts/chunk_report.py infy-ar-fy2026
 import argparse
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from statistics import mean, median, quantiles
 
@@ -14,7 +14,7 @@ from value_audit import load_checked_pages
 
 from filinglens.chunking import MAX_TOKENS, Chunk, chunk_document
 from filinglens.embedding import Embedder, local_model
-from filinglens.quality import CheckedPage
+from filinglens.quality import CheckedPage, without_invisible
 from filinglens.tables import InterpretedTable, InterpretedValue, interpret_tables
 from filinglens.types import TableBlock
 
@@ -80,30 +80,34 @@ def print_lost_titles(
     tables: Sequence[Sequence[InterpretedTable]],
     chunks: Sequence[Chunk],
 ) -> None:
-    """Chunks that begin with a row of a section: its title is only in a chunk before them."""
-    first_rows: dict[tuple[int, int, int], InterpretedValue] = {}
-    starts = {}
+    """Later chunks of a table with a row whose section title is only in a chunk before them."""
+    values: dict[tuple[int, int | None, int], list[InterpretedValue]] = defaultdict(list)
+    starts: dict[tuple[int, int | None], int] = {}
     for each, of_page in zip(pages, tables, strict=True):
         placed = {id(block.block): block.start for block in each.blocks}
         blocks = (block for block in each.page.blocks if isinstance(block, TableBlock))
         for number, (block, table) in enumerate(zip(blocks, of_page, strict=True)):
             starts[each.page.page_no, number] = placed[id(block)]
             for value in table.values:
-                first_rows[each.page.page_no, number, value.row_index] = value
+                values[each.page.page_no, number, value.row_index].append(value)
     texts = {each.page.page_no: each.text for each in pages}
     counts: Counter[str] = Counter()
     for chunk in chunks:
-        if chunk.table_no is None or chunk.char_start <= starts[chunk.page_no, chunk.table_no]:
+        table_key = (chunk.page_no, chunk.table_no)
+        if table_key not in starts or chunk.char_start <= starts[table_key]:
             continue
-        start = starts[chunk.page_no, chunk.table_no]
-        row = texts[chunk.page_no].count("\n", start, chunk.char_start)
-        first = first_rows.get((chunk.page_no, chunk.table_no, row))
+        first, last = (
+            texts[chunk.page_no].count("\n", starts[table_key], end)
+            for end in (chunk.char_start, chunk.char_end)
+        )
+        mine = [value for row in range(first, last + 1) for value in values[*table_key, row]]
+        titles = {" ".join(without_invisible(t).split()) for value in mine for t in value.row_path}
         counts["later"] += 1
-        counts["inside"] += first is not None and bool(first.row_path)
-        counts["maybe"] += first is not None and "section" in first.unchecked_reasons
+        counts["lost"] += any(title not in chunk.content for title in titles)
+        counts["maybe"] += bool(mine) and "section" in mine[0].unchecked_reasons
     print(
-        f"table chunks after the first one of their table: {counts['later']}, begin inside a"
-        f" section: {counts['inside']}, may do so: {counts['maybe']}"
+        f"table chunks after the first one of their table: {counts['later']}, without a known"
+        f" section title of their rows: {counts['lost']}, may be without one: {counts['maybe']}"
     )
 
 

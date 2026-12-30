@@ -27,7 +27,11 @@ def local_model(models_dir: Path = MODELS_DIR) -> Path:
             published = Path(temp, f"models--{repo.replace('/', '--')}", "snapshots", commit)
             copy = shutil.copytree(published, Path(temp, "model"))
             # Renamed at the end: an interrupted download must not look complete.
-            copy.rename(folder)
+            try:
+                copy.rename(folder)
+            except OSError:
+                if not folder.exists():  # or else another process was faster
+                    raise
     return folder
 
 
