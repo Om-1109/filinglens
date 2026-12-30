@@ -24,7 +24,7 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from filinglens.db.models import Company, Document
@@ -140,7 +140,7 @@ def check(manifest: Path, pdf_dir: Path, *, write_hashes: bool = False) -> Check
     for line, row in rows:
         path = pdf_path(row.doc_key, pdf_dir)
         try:
-            actual = _hash_pdf(path)
+            actual = hash_pdf(path)
         except OSError as exc:
             result.errors.append(f"line {line}: cannot read {path}: {exc.strerror}")
         except ManifestError as exc:
@@ -179,6 +179,8 @@ def sync(session: Session, rows: Sequence[ManifestRow]) -> list[str]:
     Returns the orphaned doc_keys: documents in the database with no manifest line. They are
     never deleted.
     """
+    # Or else two runs at the same moment would both add the same new filing. Reading goes on.
+    session.execute(text("LOCK TABLE companies, documents IN SHARE ROW EXCLUSIVE MODE"))
     companies = {company.symbol: company for company in session.scalars(select(Company))}
     documents = {document.doc_key: document for document in session.scalars(select(Document))}
     # Before any write: a doc_key is pinned to one file for good.
@@ -281,7 +283,7 @@ def _cross_row_errors(rows: _Rows) -> list[str]:
     return errors
 
 
-def _hash_pdf(path: Path) -> str:
+def hash_pdf(path: Path) -> str:
     with path.open("rb") as file:
         if file.read(5) != b"%PDF-":
             raise ManifestError(f"{path} is not a PDF")

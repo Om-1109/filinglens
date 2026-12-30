@@ -32,7 +32,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # Send None as SQL NULL. By default it becomes the JSON value null, which NOT NULL accepts.
 _JSONB = JSONB(none_as_null=True)
-_ACTIVE_JOB = text("status IN ('queued', 'running')")
+ACTIVE_JOB = text("status IN ('queued', 'running')")
 
 
 class Base(DeclarativeBase):
@@ -332,9 +332,9 @@ class IngestionJob(Base):
             "uq_ingestion_jobs_active_document",
             "document_id",
             unique=True,
-            postgresql_where=_ACTIVE_JOB,
+            postgresql_where=ACTIVE_JOB,
         ),
-        Index("ix_ingestion_jobs_active_run_after", "run_after", postgresql_where=_ACTIVE_JOB),
+        Index("ix_ingestion_jobs_active_run_after", "run_after", postgresql_where=ACTIVE_JOB),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True))

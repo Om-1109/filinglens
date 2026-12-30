@@ -376,13 +376,13 @@ def test_edit_made_during_hashing_is_kept(
     first, added = in_project.row(sha256=""), in_project.row("fakeco-ar-fy2023")
     edited = in_project.write(first, added)
     in_project.write(first)
-    hash_pdf = manifest._hash_pdf
+    hash_pdf = manifest.hash_pdf
 
     def edit_then_hash(path: Path) -> str:
         in_project.manifest.write_text(edited, encoding="utf-8")
         return hash_pdf(path)
 
-    monkeypatch.setattr(manifest, "_hash_pdf", edit_then_hash)
+    monkeypatch.setattr(manifest, "hash_pdf", edit_then_hash)
 
     assert main(["manifest", "check", "--write-hashes"]) == 1
 

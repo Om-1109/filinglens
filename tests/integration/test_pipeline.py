@@ -14,9 +14,9 @@ from pdfutil import write_pdf
 from sqlalchemy import Engine, Table, event, text
 from sqlalchemy.exc import IntegrityError
 
-from filinglens import chunking
+from filinglens import chunking, pipeline
 from filinglens.config import ParseOptions, Settings
-from filinglens.pipeline import Beat, Prepared, index_document, index_fingerprint, prepare
+from filinglens.pipeline import Beat, Prepared, index_fingerprint, prepare
 from filinglens.safe_parsing import parse_document
 from filinglens.types import (
     BBox,
@@ -147,6 +147,12 @@ def document_id(db: Engine, tables: dict[str, Table]) -> int:
     with db.begin() as conn:
         rows = Rows(conn, tables)
         return rows.document(rows.company())
+
+
+def index_document(
+    db: Engine, document_id: int, fingerprint: str, work: Callable[[], Prepared]
+) -> bool:
+    return pipeline.index_document(db, document_id, fingerprint, work, lambda *_: None)
 
 
 def stored(db: Engine) -> dict[str, list[Any]]:
@@ -489,8 +495,6 @@ def test_readers_see_the_old_version_until_the_new_one_is_complete(
     )
     index_document(db, document_id, "f1", prepared)
     seen = []
-
-    from filinglens import pipeline
 
     real_store = pipeline.store
 

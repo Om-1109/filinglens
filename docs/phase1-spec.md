@@ -330,13 +330,31 @@ Worker
 - Claim in one short transaction, FOR UPDATE SKIP LOCKED, ordered by run_after,
   id. Eligible: queued and due, or running with an expired lease; attempts must
   be below max_attempts. Set a new lease_token and increment attempts at claim.
+  Attempts with another fingerprint do not count.
 - Lease 5 minutes, renewed at least every minute, including between embedding
-  batches. Expired jobs with no attempts left become failed.
+  batches. Expired jobs with no attempts left become failed, and the next worker reports them.
 - Backoff: random(0, min(900, 30 * 2^attempts)) seconds.
 - Permanent errors fail at once: not a PDF, encrypted, hash mismatch, over
-  limits. Temporary errors retry: timeout, memory, DB connection.
+  limits. Temporary errors retry: timeout, memory, DB connection, an error of the operating system.
+  Any other error is a fault of the program and fails at once.
 - SIGINT/SIGTERM: stop claiming, kill the child, return the job to queued and
-  give back the attempt.
+  give back the attempt. A final write that has begun is finished first. A second signal ends the
+  process at once, and the job is free again when its lease ends. Two signals within half a second
+  count as one: `timeout` and `uv run` both pass a signal on.
+- A worker ends when no job is queued or running. It waits for jobs that are due later and for
+  jobs of other workers, because nobody else would take over the job of a killed worker.
+- If the lease cannot be renewed because the database is away, the work goes on: the token is
+  checked before anything is written. At any other moment the worker waits up to 5 minutes for the
+  database.
+- The parse child is a new process and reads the code from the disk again. If its parse fingerprint
+  is not that of the worker, nothing is parsed: the job is given back and the worker ends.
+- error_message and the log never hold text of a filing. docling's own message can quote it, and
+  Postgres repeats a refused row, so only their kind and the place in the code are kept. docling's
+  log lines are dropped for the same reason.
+- ingest commits the sync before it adds the jobs. The sync locks the documents, and adding a job can
+  wait for a worker's final write, which needs its document: in one transaction this is a deadlock.
+- Commands that only read run their queries in one REPEATABLE READ transaction, so that a filing
+  cannot be replaced between two of them.
 - One failed document never stops the others. Default is one worker. On an 11 GB
   machine run only one: two 6 GB parse children do not fit.
 
@@ -344,7 +362,13 @@ Worker
 filinglens manifest check [--write-hashes]  (fills empty hashes only)
 filinglens ingest [--company SYMBOL] [--retry-failed]  (manifest check, sync, enqueue,
                           drain; stops before sync if the check reports any error)
-filinglens worker        (drain the queue only)
+                          A filing whose last try with the same fingerprint failed is not
+                          tried again without --retry-failed. At the end every filing of the
+                          manifest that is not stored with this fingerprint is reported, and
+                          the exit code is 1. A filing that left the manifest stays as it is,
+                          with a warning. --company limits the new jobs and the report, not
+                          the drain.
+filinglens worker        (drain the queue only; exit code 1 if a job failed or is left)
 filinglens stats         (per company + totals: documents, pages, chunks, tables,
                           values, unchecked numbers, failed jobs, flag counts,
                           unknown-basis tables)
@@ -629,7 +653,7 @@ docling's cells are a claim. The PDF's own words and their places are the eviden
   header. changed_number: the PDF prints it with another sign or with brackets.
   A dash or NA that is contradicted stays what it is, with the reason.
 - unchecked_numbers flags a table with an unchecked number. The count per document is saved in the
-  job's metrics, which stats adds up.
+  job's metrics. stats counts the stored values themselves.
 - A section title is stored in row_path only for the rows that surely belong to it: until the
   indentation ends, until the title's own total ("Total expenses"), or until the next title in the
   middle of the table. After that the section is unsure, so the title is left out and the numbers

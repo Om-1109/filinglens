@@ -1,6 +1,7 @@
 """Limits, cache and resume, with a real child process and a fake parser: no docling."""
 
 import hashlib
+import logging
 import multiprocessing
 import os
 import signal
@@ -20,6 +21,7 @@ from filinglens.errors import (
     ParseTimeoutError,
     PdfChangedError,
     PermanentError,
+    ProgramChangedError,
     TemporaryError,
     TooManyFailedPagesError,
     UnreadablePdfError,
@@ -54,7 +56,13 @@ def killed_once_on_page_3(pdf: Path, first: int) -> Collection[int]:
 
 def crash_once_on_page_3(pdf: Path, first: int) -> Collection[int]:
     if first == 3 and first_time(pdf):
-        raise RuntimeError("fake docling bug " + "x" * 5000)
+        raise RuntimeError("Secret mangoes " + "x" * 5000)
+    return ()
+
+
+def log_much(pdf: Path, first: int) -> Collection[int]:
+    logging.getLogger("docling.fake").error("Secret mangoes")
+    logging.getLogger("filinglens.fake").warning("a line of our own")
     return ()
 
 
@@ -213,13 +221,37 @@ def test_a_killed_parse_goes_on_at_the_first_missing_window(pdf: Path) -> None:
 
 
 def test_a_crash_on_a_readable_file_can_be_retried(pdf: Path) -> None:
-    with pytest.raises(TemporaryError, match=r"^fakeco\.pdf: RuntimeError: fake docling") as error:
+    # Only the kind and the place: a message of docling can quote the filing.
+    place = r"RuntimeError in test_safe_parsing\.py, line \d+"
+    with pytest.raises(TemporaryError, match=rf"^fakeco\.pdf: {place}$"):
         parse(pdf, crash_once_on_page_3)
-    assert len(str(error.value)) <= 500
     events(pdf)
 
     assert len(parse(pdf, crash_once_on_page_3).pages) == 5
     assert events(pdf) == ["load", "3-4", "5-5"]
+
+
+def test_only_our_own_lines_of_the_child_are_logged(
+    pdf: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    parse(pdf, log_much)
+
+    error = capfd.readouterr().err
+    assert error.count("WARNING a line of our own") == 3
+    assert "Secret" not in error
+
+
+def test_nothing_is_parsed_if_the_program_was_changed_meanwhile(
+    pdf: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The child reads the code from the disk again, so it does not see this change.
+    monkeypatch.setattr("filinglens.config.PARSE_CODE_VERSION", 99)
+
+    with pytest.raises(ProgramChangedError, match="start it again"):
+        parse(pdf)
+
+    assert events(pdf) == []
+    assert not windows(pdf)
 
 
 def test_a_hanging_parse_is_stopped(pdf: Path) -> None:

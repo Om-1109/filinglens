@@ -15,6 +15,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from filinglens import quality
 
+LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(

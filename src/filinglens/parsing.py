@@ -96,19 +96,20 @@ class DoclingParser:
 
 
 def _failed_pages(result: ConversionResult, requested: Iterable[int]) -> set[int]:
-    """docling's own failures. It puts failed pages back into the document as empty ones."""
+    """docling's own failures. It puts failed pages back into the document as empty ones.
+
+    Its messages are left out, because they can quote the filing.
+    """
     name = result.input.file.name
-    reasons = "; ".join(error.error_message for error in result.errors) or "no reason given"
-    reasons = reasons[:500]
     if not result.input.valid:
-        raise UnreadablePdfError(f"{name}: docling cannot read it: {reasons}")
+        raise UnreadablePdfError(f"{name}: docling cannot read it")
     with_error = {error.page_no for error in result.errors if error.page_no is not None}
     if result.status is ConversionStatus.FAILURE and not with_error:
         # The file is readable, so this may be temporary, such as too little memory.
-        raise ParseCrashedError(f"{name}: docling stopped: {reasons}")
+        raise ParseCrashedError(f"{name}: docling stopped")
     failed = with_error | (set(requested) - {page.page_no for page in result.pages})
     if failed:
-        _log.warning("%s: docling failed on pages %s: %s", name, sorted(failed), reasons)
+        _log.warning("%s: docling failed on pages %s", name, sorted(failed))
     return failed
 
 
