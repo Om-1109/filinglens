@@ -650,19 +650,20 @@ the flat top from 4 to 16. A batch of 32 is 7% slower and needs 250 MB more.
 
 ### Both reports in the development database
 
-Read from the parse cache, with the code of this step:
+Read from the parse cache, with the code of this step. Each report was stored at least twice with
+nothing else running, and this is the last run. The runs differ by up to 4%.
 
 | | infy-ar-fy2026 | hdfcbank-ar-fy2026 |
 |---|---|---|
 | Pages, tables | 383, 491 | 629, 487 |
 | Table values, of them unchecked numbers | 12,564, 5,766 | 9,792, 5,093 |
 | Chunks with a vector | 1,737 | 2,555 |
-| Read the parse cache | 4.3 s | 4.6 s |
+| Read the parse cache | 4.6 s | 4.7 s |
 | Interpret the tables | 6.4 s | 5.0 s |
 | Chunk | 1.3 s | 1.7 s |
-| Embed | 62.1 s (28 chunks per second) | 82.7 s (31 chunks per second) |
-| Final transaction | 3.1 s | 2.6 s |
-| Together | 77.3 s | 96.6 s |
+| Embed | 61.3 s (28 chunks per second) | 87.0 s (29 chunks per second) |
+| Final transaction | 1.5 s | 1.4 s |
+| Together | 75.1 s | 99.9 s |
 
 - The second run stored nothing and added 0 rows to every table. It took less than 0.01 s per report.
 - A changed setting needs no docling: with a limit of 300 tokens instead of 450, infy-ar-fy2026 was
@@ -672,4 +673,4 @@ Read from the parse cache, with the code of this step:
   tokens, no overlap, no missing chunk number, vectors with 384 dimensions and length 1, no table with
   text but without a chunk, and every value against its cell. It found 0 faults in both. It cannot see
   a number that was read wrong or the vector of another text. Tests check the second.
-- The process that embeds needs at most 900 MB of RAM, with both reports in one run.
+- The process that embeds needs about 900 MB of RAM, with both reports in one run.
