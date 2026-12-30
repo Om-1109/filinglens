@@ -344,6 +344,10 @@ Worker
   checked before anything is written.
 - error_message and the log never hold text of a filing. docling's own message can quote it, and
   Postgres repeats a refused row, so only their kind and the place in the code are kept.
+- ingest commits the sync before it adds the jobs. The sync locks the documents, and adding a job can
+  wait for a worker's final write, which needs its document: in one transaction this is a deadlock.
+- Commands that only read run their queries in one REPEATABLE READ transaction, so that a filing
+  cannot be replaced between two of them.
 - One failed document never stops the others. Default is one worker. On an 11 GB
   machine run only one: two 6 GB parse children do not fit.
 

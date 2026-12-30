@@ -195,7 +195,9 @@ def test_a_worker_that_was_frozen_for_too_long_writes_nothing(db: Engine, pdf: P
 
 
 @pytest.mark.parametrize("stage", ["parse", "embed"])
-def test_ctrl_c_gives_the_job_back(db: Engine, pdf: Path, stage: str) -> None:
+def test_ctrl_c_gives_the_job_back(
+    db: Engine, pdf: Path, stage: str, capfd: pytest.CaptureFixture[str]
+) -> None:
     mark(pdf, f"hang-{stage}").touch()
     process = start_worker(db, pdf.parent)
     wait_until(lambda: bool(lines(pdf, f"in-{stage}")))
@@ -208,6 +210,7 @@ def test_ctrl_c_gives_the_job_back(db: Engine, pdf: Path, stage: str) -> None:
     assert is_gone(lines(pdf, f"in-{stage}")[0])
     assert query(db, JOBS) == [("queued", 0, None)]
     assert query(db, CONTENT) == [(1, "Old mangoes")]
+    assert "Traceback" not in capfd.readouterr().err  # of the worker or of the parser
 
 
 def test_a_second_ctrl_c_ends_it_at_once(db: Engine, pdf: Path) -> None:

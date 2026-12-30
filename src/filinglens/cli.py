@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
-from sqlalchemy import Engine
+from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
@@ -140,17 +140,23 @@ def _worker(args: argparse.Namespace) -> int:
 
 
 def _stats(args: argparse.Namespace) -> int:
-    with make_engine(_settings()).connect() as connection:
+    with _reader() as connection:
         print(stats(connection))
     return 0
 
 
 def _sample_tables(args: argparse.Namespace) -> int:
     out = OUT_DIR / f"sample-tables-{args.seed}.html"
-    with make_engine(_settings()).connect() as connection:
+    with _reader() as connection:
         count = sample_tables(connection, args.seed, PDF_DIR, out)
     print(f"{out}: tables: {count}")
     return 0
+
+
+def _reader() -> Connection:
+    """For several queries that see the same rows, also while a worker replaces a filing."""
+    engine = make_engine(_settings())
+    return engine.execution_options(isolation_level="REPEATABLE READ").connect()
 
 
 def _settings() -> Settings:

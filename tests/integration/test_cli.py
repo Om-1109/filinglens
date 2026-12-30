@@ -12,12 +12,14 @@ from typing import Any
 import pytest
 from pdfutil import write_pdf
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session
 from workerutil import load_fake, no_download, query, rows_per_table, run, token_spans, wait_until
 
-from filinglens import cli, manifest, pipeline, worker
+from filinglens import cli, manifest, pipeline, reports, worker
 from filinglens.cli import main
 from filinglens.config import ParseOptions, Settings
+from filinglens.db.session import make_engine
 from filinglens.pipeline import index_fingerprint
 from filinglens.reports import COLUMNS
 from filinglens.safe_parsing import parse_document
@@ -197,6 +199,18 @@ def test_ingest_while_a_worker_writes_a_filing(
     assert query(own_engine, jobs) == [("succeeded", 1, None)]
 
 
+def test_a_failure_with_other_settings_is_not_reported(
+    project: Project, own_engine: Engine
+) -> None:
+    (project.pdfs / "fakeco-b.pdf").write_bytes(b"%PDF-1.4 cut off")
+    project.write(line("fakeco-b", "FAKECO"))
+    assert main(["ingest"]) == 1
+
+    with own_engine.connect() as connection:
+        assert len(reports.failures(connection, index_fingerprint(ParseOptions()))) == 1
+        assert reports.failures(connection, "other settings") == []
+
+
 def test_a_failure_of_another_company_does_not_matter(project: Project) -> None:
     (project.pdfs / "fakeco-b.pdf").write_bytes(b"%PDF-1.4 cut off")
     project.write(line("fakeco-b", "FAKECO"), line("shamco-a", "SHAMCO"))
@@ -224,6 +238,24 @@ def test_the_worker_only_works_on_waiting_jobs(
     assert main(["worker"]) == 1
 
 
+@pytest.mark.parametrize("command", ["ingest", "worker"])
+def test_a_stopped_run_says_what_is_left(
+    project: Project,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    stop = Event()
+    stop.set()
+    with monkeypatch.context() as patch:
+        patch.setattr(cli, "stop_on_signals", lambda: stop)
+        assert main(["ingest"]) == 1
+        assert main([command]) == 1
+
+    assert capsys.readouterr().err.count("stopped, jobs that are left: 3\n") == 2
+    assert main([command]) == 0
+
+
 def test_stats(project: Project, own_engine: Engine, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["stats"]) == 0
     assert capsys.readouterr().out.endswith("no documents are stored yet\n")
@@ -239,6 +271,7 @@ def test_stats(project: Project, own_engine: Engine, capsys: pytest.CaptureFixtu
         "INSERT INTO ingestion_jobs (document_id, index_fingerprint, status, finished_at)"
         " VALUES (3, 'x', 'failed', now()), (3, 'y', 'failed', now())",
     )
+    run(own_engine, "UPDATE documents SET index_fingerprint = NULL, indexed_at = NULL WHERE id = 2")
     capsys.readouterr()
 
     assert main(["stats"]) == 0
@@ -246,9 +279,9 @@ def test_stats(project: Project, own_engine: Engine, capsys: pytest.CaptureFixtu
     lines = capsys.readouterr().out.splitlines()
     assert [entry.split() for entry in lines[:4]] == [
         ["company", *COLUMNS],
-        ["FAKECO", "2", "2", "4", "4", "6", "2", "18", "6", "0"],
+        ["FAKECO", "2", "1", "4", "4", "6", "2", "18", "6", "0"],
         ["SHAMCO", "1", "1", "2", "2", "3", "1", "9", "3", "2"],
-        ["TOTAL", "3", "3", "6", "6", "9", "3", "27", "9", "2"],
+        ["TOTAL", "3", "2", "6", "6", "9", "3", "27", "9", "2"],
     ]
     assert lines[5:] == [
         "flags of pages and tables:",
@@ -261,7 +294,7 @@ def test_stats(project: Project, own_engine: Engine, capsys: pytest.CaptureFixtu
 def add_tables(engine: Engine) -> None:
     """Three tables on page 1 of every filing: the consolidated profit and loss is the second.
 
-    Each has 2 numbers, one of them unchecked, and a dash.
+    Each has 2 numbers, one of them unchecked, and an unchecked dash.
     """
     run(
         engine,
@@ -279,7 +312,7 @@ def add_tables(engine: Engine) -> None:
         " raw_value, value, value_kind, unchecked_reasons)"
         " SELECT id, 0, c, 'Mangoes & pears', '2026', (ARRAY['1.50', '2', '-'])[c],"
         " (ARRAY[1.50, 2, NULL])[c], (ARRAY['number', 'number', 'dash'])[c],"
-        " (ARRAY['{}', '{unit}', '{}'])[c]::text[]"
+        " (ARRAY['{}', '{unit}', '{unit}'])[c]::text[]"
         " FROM extracted_tables, generate_series(1, 3) c",
     )
 
@@ -289,23 +322,26 @@ def test_sample_tables(
 ) -> None:
     assert main(["ingest"]) == 0
     add_tables(own_engine)
+    # The profit and loss of fakeco-a has one number, that of fakeco-b two. No other table of
+    # this company has a number.
     run(
         own_engine,
         "UPDATE table_values SET value_kind = 'dash', value = NULL, raw_value = '-',"
-        " unchecked_reasons = '{}' WHERE table_id IN"
-        " (SELECT id FROM extracted_tables WHERE document_id = 1 AND table_index = 1)",
+        " unchecked_reasons = '{}' FROM extracted_tables t WHERE t.id = table_id"
+        " AND document_id IN (1, 2) AND (table_index <> 1 OR (document_id = 1 AND col_index = 2))",
     )
+    run(own_engine, "UPDATE companies SET symbol = 'SHAM&CO' WHERE symbol = 'SHAMCO'")
 
     assert main(["sample-tables", "--seed", "7"]) == 0
 
     out = Path("data/verification/sample-tables-7.html")
     assert f"{out}: tables: 4" in capsys.readouterr().out
     page = out.read_text()
-    # fakeco-a has a consolidated profit and loss as well, but without a number.
     assert page.count("(consolidated profit and loss)") == 2
     assert page.count("(picked at random)") == 2
     assert "FAKECO: fakeco-b, PDF page 1, table 2 (consolidated profit and loss)" in page
-    assert "SHAMCO: shamco-a, PDF page 1, table 2 (consolidated profit and loss)" in page
+    assert "FAKECO: fakeco-a, PDF page 1, table 2 (picked at random)" in page
+    assert "SHAM&amp;CO: shamco-a, PDF page 1, table 2 (consolidated profit and loss)" in page
     assert page.count('href="data:image/jpeg;base64,') == 4
     assert "Statement of Profit and Loss &lt;b&gt;" in page
     assert "<td>Mangoes &amp; pears</td><td>2026</td><td>1.50</td><td>1.50</td>" in page
@@ -314,6 +350,35 @@ def test_sample_tables(
     out.unlink()
     assert main(["sample-tables", "--seed", "7"]) == 0
     assert out.read_text() == page
+
+
+def test_sample_tables_while_a_filing_is_replaced(
+    project: Project, own_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert main(["ingest"]) == 0
+    add_tables(own_engine)
+    table_section = reports._table_section
+
+    def replaced_meanwhile(*args: Any) -> str:
+        run(own_engine, "DELETE FROM extracted_tables")
+        return table_section(*args)
+
+    monkeypatch.setattr(reports, "_table_section", replaced_meanwhile)
+
+    assert main(["sample-tables", "--seed", "7"]) == 0
+
+    assert Path("data/verification/sample-tables-7.html").read_text().count("<h2>") == 4
+
+
+def test_an_error_of_the_database_does_not_show_what_was_sent(own_engine: Engine) -> None:
+    url = own_engine.url.render_as_string(hide_password=False)
+    engine = make_engine(Settings.model_validate({"database_url": url}))
+
+    with engine.connect() as connection, pytest.raises(ProgrammingError) as caught:
+        connection.execute(text("SELECT :content FROM nothing"), {"content": "Secret mangoes"})
+
+    assert "nothing" in str(caught.value)
+    assert "Secret" not in str(caught.value)
 
 
 @pytest.mark.parametrize(

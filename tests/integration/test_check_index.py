@@ -4,9 +4,9 @@ import check_index
 import pytest
 from dbutil import Rows
 from sqlalchemy import Engine, Table, text
-from test_pipeline import FAILED_PAGE, fake_embed, prepared, token_spans
+from test_pipeline import FAILED_PAGE, fake_embed, index_document, prepared, token_spans
 
-from filinglens.pipeline import index_document, prepare
+from filinglens.pipeline import prepare
 from filinglens.types import ParsedDocument
 
 NORMALIZE = "UPDATE chunks SET embedding = l2_normalize(embedding)"
