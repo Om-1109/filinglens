@@ -28,6 +28,8 @@ from which rules.
 - A change in this project's own code is not noticed by itself: `PARSE_CODE_VERSION` or
   `INDEX_CODE_VERSION` must be raised by hand when a change alters the result. Tests cannot prove
   that this was done.
+- Limits that only decide if a filing is accepted, such as at most 5% failed pages, are not part of a
+  fingerprint. A stricter limit does not remove a filing that is stored already.
 
 ## What would change it
 If parsing everything again after an update becomes too expensive, the parse fingerprint could be
