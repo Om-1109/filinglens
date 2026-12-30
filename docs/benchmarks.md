@@ -723,3 +723,24 @@ With throw-away scripts on a Postgres of their own. The same rules also have tes
   the other one is dead.
 - **docling's own messages are not kept**, because they can quote the filing. The log has the pages, the kind
   of the error and its place in the code.
+
+## The README in a fresh clone (2026-12-30)
+
+A new clone in a temporary folder with its own Postgres, following the README. Only the PDF of
+infy-ar-fy2026 was copied, and the line of the other filing was removed from the manifest. On the same
+machine. Only short commands, such as a look at the logs, ran beside the ingestion.
+
+| Step | Result |
+|---|---|
+| `make check` | 1,424 tests passed, together with lint and types in 153 s |
+| `ingest`, Ctrl+C on pages 21-40 | ended after 2.0 s, the job was given back and no attempt was counted |
+| `ingest`, `kill -9` after page 100 | the parser ended too; 5 windows of 20 pages were saved, no rows stored |
+| `ingest` | waited 276 s for the lease, went on at page 101, stored the filing after 1,211 s |
+| `ingest` | 0 new jobs, 0 rows added, 0.5 s |
+
+- From the first `ingest` to the stored report: 31 minutes, with the download of the models (about 1
+  minute), the two stops and the wait for the lease.
+- `check_index.py` found 0 faults.
+- **docling does not give exactly the same boxes every time.** The development database holds the same
+  report, parsed on 2026-12-28. All text, values, cells, chunks and vectors are the same, but the outer box
+  of 80 of the 491 tables differs, by at most 0.00025 points.
