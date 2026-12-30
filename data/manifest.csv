@@ -1,2 +1,3 @@
 doc_key,symbol,company_name,sector,doc_type,fiscal_year,fiscal_quarter,period_end,published_on,source_url,sha256,ocr_enabled,supersedes
 infy-ar-fy2026,INFY,Infosys Limited,Information Technology,annual_report,2026,,2026-03-31,2026-05-29,https://www.infosys.com/investors/reports-filings/annual-report/annual/documents/infosys-ar-26.pdf,602f04ec2abfacbf28ca8ff6e592db51942c620af4c12287d3a717edb6cd078f,false,
+hdfcbank-ar-fy2026,HDFCBANK,HDFC Bank Limited,Financial Services,annual_report,2026,,2026-03-31,2026-07-10,https://www.hdfc.bank.in/content/dam/hdfcbankpws/in/en/pdf/annual-reports/2025-26/reports/HDFC_Bank_IR26.pdf,ec2d162371db0a5b4af04fe1ed78b77bd50e097259e1b940b4155139b20b4848,false,

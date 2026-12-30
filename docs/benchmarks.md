@@ -399,3 +399,8 @@ of these could matter.
 - "(US$ million)" alone over the last column counts for the whole table if no other unit is printed.
 - A small number in a row that docling marked as a header can be left out.
 - A header row without words, such as "2026 (1)", is taken for a row of values, and is unchecked.
+
+## Test on another company's report (step 6, hdfcbank-ar-fy2026)
+
+**Frozen rules:** commit `2e6931c`. This line was committed before the report was read for the first
+time. The rules run once on it, and no rule is changed because of what it shows.
