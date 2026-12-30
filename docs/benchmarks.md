@@ -674,3 +674,52 @@ nothing else running, and this is the last run. The runs differ by up to 4%.
   text but without a chunk, and every value against its cell. It found 0 faults in both. It cannot see
   a number that was read wrong or the vector of another text. Tests check the second.
 - The process that embeds needs about 900 MB of RAM, with both reports in one run.
+
+## Queue and commands (step 9, 2026-12-30)
+
+### Both reports with `filinglens ingest`
+
+In the development database, with both filings marked as stored with other settings, the pages in the parse
+cache and nothing else running.
+
+| | infy-ar-fy2026 | hdfcbank-ar-fy2026 |
+|---|---|---|
+| Read the parse cache | 1.2 s | 1.4 s |
+| Interpret the tables | 6.5 s | 5.0 s |
+| Chunk | 1.3 s | 1.8 s |
+| Embed | 62.6 s | 84.0 s |
+| The whole job | 73 s | 94 s |
+
+- The whole command took 172 s, and its largest process used about 900 MB of RAM.
+- Every stored field is the same as in step 8, compared by a digest of all rows without ids and times.
+- A second `ingest` took 0.6 s. It added 0 rows to every table, the jobs included.
+
+### Killed on purpose
+
+With throw-away scripts on a Postgres of their own. The same rules also have tests, with small made-up PDFs.
+
+- **`kill -9` on the real command**, with both reports and the real embedding model: once after 30 s, while
+  it embedded, and once in the middle of the final write. No row of the filing was left behind either
+  time. The lease was then ended by hand instead of waiting 5 minutes. The next `ingest` stored both filings,
+  and `check_index.py` found 0 faults.
+- **64 kills, freezes and stop signals at random moments** on two workers with five small filings. After each
+  one a query looked for filings that are half stored or mixed: none. At the end every filing was stored
+  and no process was left.
+- **One stop signal at a random moment** for each of 32 workers: all ended within 0.3 s, and no job was left
+  running.
+- **Everything at once for 45 s** on 12 filings: four workers, two processes that add jobs, one that changes
+  the manifest and one that reads. 1,343 jobs were done. No deadlock, and no half filing was seen.
+
+### Known limits
+
+- **A database that hangs** without closing its connections, such as a frozen virtual machine: the worker
+  waits for its answer. Meanwhile nobody watches the time and the memory of the parser. A second Ctrl+C ends
+  the worker.
+- **A change of the code during a run** is noticed only if it changes the fingerprint. An edit without a
+  new `PARSE_CODE_VERSION` or `INDEX_CODE_VERSION` is not seen, now or later.
+- **A closed terminal** ends the worker without giving the job back. The attempt counts, and the job is
+  free again after 5 minutes.
+- **After `kill -9`** the next worker also waits for the rest of these 5 minutes, because it cannot know that
+  the other one is dead.
+- **docling's own messages are not kept**, because they can quote the filing. The log has the pages, the kind
+  of the error and its place in the code.
