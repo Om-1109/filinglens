@@ -622,3 +622,52 @@ Tokens per chunk, prefix included:
 - Tables of contents and signature blocks are chunks like all others. A table of contents has the flag
   document_index, so a search can leave it out. The flag signature_block is not safe enough for that.
 - Many chunks are short: a tenth of the text chunks has at most 33 and 29 tokens.
+
+
+## Embedding and storage (step 8, 2026-12-30)
+
+bge-small-en-v1.5 on the CPU of the same machine, torch with 6 threads, one process, nothing else
+running.
+
+### Batch size
+
+`uv run python scripts/bench_embed.py infy-ar-fy2026` embeds every fourth chunk of the report, 435 in
+all, with each batch size in a new process. Loading the model is not in the time, and the peak memory
+is that of the whole process.
+
+| Batch size | Chunks per second, smallest size first | Largest size first | Peak memory |
+|---|---|---|---|
+| 1 | 24.0 | 24.1 | 655 MB |
+| 4 | 27.5 | 27.4 | 712 MB |
+| **8** | **27.5** | **27.1** | **769 MB** |
+| 16 | 26.7 | 26.2 | 867 MB |
+| 32 | 25.5 | 25.5 | 1,020 MB |
+| 64 | 23.3 | 23.6 | 1,077 MB |
+| 128 | 19.8 | 20.1 | 1,522 MB |
+
+Measured in both directions, because a laptop gets slower as it warms up. Chosen: 8, in the middle of
+the flat top from 4 to 16. A batch of 32 is 7% slower and needs 250 MB more.
+
+### Both reports in the development database
+
+Read from the parse cache, with the code of this step:
+
+| | infy-ar-fy2026 | hdfcbank-ar-fy2026 |
+|---|---|---|
+| Pages, tables | 383, 491 | 629, 487 |
+| Table values, of them unchecked numbers | 12,564, 5,766 | 9,792, 5,093 |
+| Chunks with a vector | 1,737 | 2,555 |
+| Read the parse cache | 4.3 s | 4.6 s |
+| Interpret the tables | 6.4 s | 5.0 s |
+| Chunk | 1.3 s | 1.7 s |
+| Embed | 62.1 s (28 chunks per second) | 82.7 s (31 chunks per second) |
+| Final transaction | 3.1 s | 2.6 s |
+| Together | 77.3 s | 96.6 s |
+
+- The second run stored nothing and added 0 rows to every table. It took less than 0.01 s per report.
+- A changed setting needs no docling: with a limit of 300 tokens instead of 450, infy-ar-fy2026 was
+  indexed again in 76 s, as 2,017 chunks, with a docling loader in place that fails when it is called.
+- `uv run python scripts/check_index.py` runs 8 checks in SQL on every stored filing: the number of
+  pages, every chunk against its place in the page, at most 450 tokens, no overlap, vectors with 384
+  dimensions and length 1, and no page or table with text but without a chunk. It found 0 faults in both.
+- The process that embeds needs at most 900 MB of RAM, with both reports in one run.

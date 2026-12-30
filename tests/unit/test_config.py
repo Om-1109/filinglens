@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from filinglens.config import ParseOptions, Settings, parse_fingerprint
+from filinglens.pipeline import index_fingerprint
 
 
 def _settings() -> Settings:
@@ -82,6 +83,31 @@ def test_the_parse_fingerprint_changes_with_everything_that_changes_a_page(
                 "filinglens.config.version", lambda p, new=package: "new" if p == new else "old"
             )
             seen.append(parse_fingerprint(ParseOptions()))
+
+    assert len(set(seen)) == len(seen)
+    assert all(len(fingerprint) == 64 for fingerprint in seen)
+
+
+def test_the_pipeline_fingerprint_changes_with_everything_that_changes_a_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = [index_fingerprint(ParseOptions())]
+    assert index_fingerprint(ParseOptions(threads=8)) == seen[0]
+
+    seen.append(index_fingerprint(ParseOptions(window_pages=10)))
+    for name, value in [
+        ("chunking.MAX_TOKENS", 400),
+        ("chunking.LEAD_TOKENS", 10),
+        ("tables.INDENT_PT", 4.0),
+        ("printed.WORD_GAP_PT", 6.0),
+        ("quality.MIN_NUMERIC_RECALL", 0.9),
+        ("pipeline.INDEX_CODE_VERSION", 2),
+        ("pipeline.EMBEDDING_MODEL", ("fake/model", "0" * 40)),
+        ("pipeline.version", lambda package: "9.9"),
+    ]:
+        with monkeypatch.context() as patch:
+            patch.setattr(f"filinglens.{name}", value)
+            seen.append(index_fingerprint(ParseOptions()))
 
     assert len(set(seen)) == len(seen)
     assert all(len(fingerprint) == 64 for fingerprint in seen)
