@@ -16,7 +16,8 @@ line number, then the number of questions per type, split and company.
 ## Format
 
 One JSON object per line. Every field must be there; the ones that do not apply are `null`, or `[]`
-for `evidence`. Unknown fields are an error, so that a typing mistake cannot hide.
+for `evidence`. An unknown field and a field that is there twice are errors, so that a typing mistake
+cannot hide.
 
 | Field | What to write |
 |---|---|
@@ -41,11 +42,12 @@ It is on one line in the file.
 ## How to label
 
 1. **Read the PDF, not the database.** Open the page in a PDF viewer and copy from there.
-2. **`page` is the number the PDF viewer shows**, counted from 1. It is often not the number that is
-   printed on the page.
-3. **`quote` must be on that page, word for word.** Different dashes, quotation marks, spaces and
-   line breaks do not matter. Keep it short, but long enough that it is on the page only once.
-   In a table, take the row label and the number beside it.
+2. **`page` is the position of the page in the file**: the first page of the PDF is 1, also if it is a
+   cover. It is often not the number that is printed on the page. Some viewers show the printed number
+   or a letter instead, such as "A (1 of 629)". Then the number in brackets is the right one.
+3. **`quote` must be on that page, word for word.** Different dashes, quotation marks, bullets, spaces
+   and line breaks do not matter. It must not begin or end inside a number. Keep it short, but long
+   enough that it is on the page only once. In a table, take the row label and the number beside it.
 4. **`numeric.value` is a string with digits only**, as printed: `"1234.50"`, `"-12"`. No commas, no
    brackets, no unit. Do not convert it: for "₹ 1,234 crore" write `"1234"` and the unit `₹ crore`.
 5. **`basis`** is `consolidated` or `standalone` if the filing says so, else `unknown`.
@@ -60,9 +62,10 @@ It is on one line in the file.
 
 ## Messages of the validator
 
-- `the quote is not on page ...`: compare the page number first. Then look for a word that the PDF
-  spells differently, such as a hyphen at the end of a line. Leave out the sign ₹: the text inside
-  many PDFs has another character in its place, such as "`".
+- `the quote is not on page ...`: compare the page number first. Then look at the first and the last
+  number: none of their digits may be missing. Then look for a word that was copied differently, such
+  as "longterm" for a "long-term" that is broken at the end of a line. Leave out the sign ₹: the text
+  inside many PDFs has another character in its place, such as "`".
 - `warning: the parser lost this text ...`: the label is right, but the text was lost when the PDF was
   parsed. Keep the question. It shows a real weakness.
 - `... is not an indexed filing`: the filing is not in the manifest, or it has not been ingested yet.

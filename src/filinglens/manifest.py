@@ -33,7 +33,7 @@ from filinglens.errors import ManifestError
 MANIFEST_PATH = Path("data/manifest.csv")
 PDF_DIR = Path("data/pdfs")
 
-_DOC_KEY = r"[a-z0-9]+(-[a-z0-9]+)*"
+DOC_KEY = r"[a-z0-9]+(-[a-z0-9]+)*"
 _DOC_KEY_RULE = "must be lowercase letters and digits in groups joined by single hyphens"
 
 
@@ -62,7 +62,7 @@ def _ocr_is_off(value: bool) -> bool:
     return value
 
 
-type _DocKey = Annotated[str, _format(_DOC_KEY, _DOC_KEY_RULE)]
+type _DocKey = Annotated[str, _format(DOC_KEY, _DOC_KEY_RULE)]
 type _Text = Annotated[str, AfterValidator(_clean_text)]
 type _Date = Annotated[date, _format(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", "must be a YYYY-MM-DD date")]
 
@@ -115,7 +115,7 @@ class CheckResult:
 
 def pdf_path(doc_key: str, pdf_dir: Path = PDF_DIR) -> Path:
     """Build every PDF path here, so an unchecked doc_key never reaches the file system."""
-    if re.fullmatch(_DOC_KEY, doc_key) is None:
+    if re.fullmatch(DOC_KEY, doc_key) is None:
         raise ValueError(f"doc_key {doc_key!r} {_DOC_KEY_RULE}")
     return pdf_dir / f"{doc_key}.pdf"
 

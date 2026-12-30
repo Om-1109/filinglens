@@ -4,6 +4,9 @@ Pure functions: the caller gives access to the stored filings. A wrong quote or 
 every later measurement wrong, so each quote must be found on its page.
 """
 
+import codecs
+import json
+import re
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -20,6 +23,7 @@ from pydantic import (
     ValidationError,
 )
 
+from filinglens.manifest import DOC_KEY
 from filinglens.quality import without_invisible
 
 QUESTIONS_PATH = Path("evals/questions.jsonl")
@@ -27,7 +31,9 @@ QUESTIONS_PATH = Path("evals/questions.jsonl")
 # What people type differently from what the PDF holds.
 _SAME_SIGNS = str.maketrans(
     {
-        **dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-"),
+        # The last two are how pdfium marks a hyphen at the end of a line.
+        **dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufffe\uffff", "-"),
+        "\u2022": "\u00b7",  # docling changes this bullet
         **dict.fromkeys("\u2018\u2019\u201a\u201b\u2032", "'"),
         # NFKC has already made two single ones of the sign for inches.
         **dict.fromkeys('"\u201c\u201d\u201e\u201f', "''"),
@@ -36,7 +42,7 @@ _SAME_SIGNS = str.maketrans(
 
 
 def _not_blank(value: str) -> str:
-    if not without_invisible(value).strip():
+    if not any(char.isprintable() and char != " " for char in value):
         raise ValueError("must not be blank")
     return value
 
@@ -56,7 +62,7 @@ class Numeric(_Strict):
 
 
 class Evidence(_Strict):
-    doc_key: _Text
+    doc_key: Annotated[str, StringConstraints(pattern=f"^{DOC_KEY}$")]
     page: Annotated[int, Field(ge=1)]  # the PDF page index, not the printed number
     quote: _Text
 
@@ -104,7 +110,7 @@ def check_questions(
     result = EvalCheck()
     first_line: dict[str, int] = {}
     # Bytes, so that a line in another encoding is an error of that line only.
-    for number, line in enumerate(content.split(b"\n"), start=1):
+    for number, line in enumerate(content.removeprefix(codecs.BOM_UTF8).split(b"\n"), start=1):
         if not line.strip():
             continue
         try:
@@ -112,7 +118,8 @@ def check_questions(
         except ValidationError as error:
             result.errors += [f"line {number}: {message}" for message in _messages(error)]
             continue
-        errors = _answer_errors(question)
+        errors = [f"{name} is there twice" for name in _repeated(line)]
+        errors += _answer_errors(question)
         if first_line.setdefault(question.id, number) != number:
             errors.append(f"id {question.id} is already on line {first_line[question.id]}")
         companies = set()
@@ -126,9 +133,9 @@ def check_questions(
                 companies.add(filing.company)
                 text, raw_text = read_page(item.doc_key, item.page)
                 place = f"on page {item.page} of {item.doc_key}: {item.quote[:60]!r}"
-                if _normalized(item.quote) in _normalized(text):
+                if _is_on(text, item.quote):
                     continue
-                if _normalized(item.quote) in _normalized(raw_text):
+                if _is_on(raw_text, item.quote):
                     result.warnings.append(f"line {number}: the parser lost this text {place}")
                 else:
                     errors.append(f"the quote is not {place}")
@@ -142,32 +149,52 @@ def check_questions(
 
 
 def _answer_errors(question: Question) -> list[str]:
-    if question.type != "unanswerable":
-        return [
-            *(["expected_answer is missing"] if question.expected_answer is None else []),
-            *([] if question.evidence else ["evidence is missing"]),
-        ]
-    given = {
-        "evidence": bool(question.evidence),
-        "expected_answer": question.expected_answer is not None,
-        "numeric": question.numeric is not None,
-    }
-    errors = [f"an unanswerable question has no {name}" for name, has in given.items() if has]
-    if question.unanswerable_reason is None:
-        errors.append("unanswerable_reason is missing")
-    return errors
+    if question.type == "unanswerable":
+        checks = {
+            "an unanswerable question has no evidence": bool(question.evidence),
+            "an unanswerable question has no expected_answer": question.expected_answer is not None,
+            "an unanswerable question has no numeric": question.numeric is not None,
+            "unanswerable_reason is missing": question.unanswerable_reason is None,
+        }
+    else:
+        checks = {
+            "expected_answer is missing": question.expected_answer is None,
+            "evidence is missing": not question.evidence,
+            "only an unanswerable question has a reason": question.unanswerable_reason is not None,
+        }
+    return [error for error, is_wrong in checks.items() if is_wrong]
+
+
+def _repeated(line: bytes) -> list[str]:
+    """Names that an object has twice. JSON allows that, and pydantic keeps only the last value."""
+    objects: list[Counter[str]] = []
+    json.loads(
+        line, object_pairs_hook=lambda pairs: objects.append(Counter(name for name, _ in pairs))
+    )
+    return [name for names in objects for name, times in names.items() if times > 1]
+
+
+def _is_on(page: str, quote: str) -> bool:
+    """Whether the page has the quote, and its first and last number are not cut."""
+    quote = _normalized(quote)
+    before = r"(?<!\d)(?<!\d[.,])" if re.match(r"[.,]?\d", quote) else ""
+    after = r"(?![.,]?\d)" if re.search(r"\d[.,]?$", quote) else ""
+    return re.search(before + re.escape(quote) + after, _normalized(page)) is not None
 
 
 def _normalized(text: str) -> str:
-    """The same text for every way to type dashes, quotes and spaces."""
+    """The same text for every way to type dashes, quotes, bullets and spaces."""
     text = unicodedata.normalize("NFKC", without_invisible(text))
-    return " ".join(text.translate(_SAME_SIGNS).split())
+    text = " ".join(text.translate(_SAME_SIGNS).split())
+    # A viewer copies a word that is broken at its hyphen with the line break.
+    return re.sub("(?<=[-\u00b7]) ", "", text)
 
 
 def _messages(error: ValidationError) -> Sequence[str]:
     messages = []
     for item in error.errors(include_url=False):
-        place = ".".join(map(str, item["loc"]))
+        # Escaped, because the name of an unknown field can hold anything.
+        place = repr(".".join(map(str, item["loc"])))[1:-1]
         text = item["msg"].removeprefix("Value error, ")
         messages.append(f"{place}: {text}" if place else text)
     return messages

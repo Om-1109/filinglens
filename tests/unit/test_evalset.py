@@ -7,14 +7,16 @@ import pytest
 
 from filinglens.evalset import QUESTIONS_PATH, EvalCheck, Filing, check_questions
 
-# (text, raw_text) of the pages of one made-up filing. Page 3 lost a sentence when it was parsed.
+# (text, raw_text) of the pages of one made-up filing. Page 3 lost a sentence and a hyphen at the
+# end of a line when it was parsed. U+FFFE is how pdfium marks that hyphen.
 PAGES = {
     1: ("Fakeco sold 1,234 widgets in fiscal 2024.", ""),
     2: (
-        "Revenue\t1,234\t1,111\nIt grew 5 \u2013 6%, the \u201cbest\u201d year. A 12\u2033 pipe.",
+        "Revenue\t1,234\t1,111\nIt grew 5 \u2013 6%, the \u201cbest\u201d year. A 12\u2033 pipe.\n"
+        "Fakeco\u2019s \u2018own\u2019 loss \u2212 7 \u2014 small.\n\u00b7 No. 8.5, page 9.",
         "",
     ),
-    3: ("", "\x07The board met\r\nfour times."),
+    3: ("A longterm plan.", "\x07The board met\r\nfour times. A long\ufffeterm plan."),
 }
 
 
@@ -86,16 +88,30 @@ def test_an_empty_file_is_valid() -> None:
 
 
 def test_every_error_is_reported_with_its_line() -> None:
-    result = check(question(), "", "{not json", question(id="q004", type="guess", split="train"))
+    wrong_quote = question(id="q005", evidence=[evidence(page=2)])
+    result = check(
+        question(), "", "{not json", question(id="q004", type="guess", split="train"), wrong_quote
+    )
 
-    assert [error.split(":")[0] for error in result.errors] == ["line 3", "line 4", "line 4"]
+    lines = [error.split(":")[0] for error in result.errors]
+    assert lines == ["line 3", "line 4", "line 4", "line 5"]
     assert len(result.questions) == 1
+    assert result.counts == {
+        "type": {"single_fact": 1},
+        "split": {"dev": 1},
+        "company": {"FAKECO": 1},
+    }
 
 
 def test_a_line_in_another_encoding_is_an_error_of_that_line() -> None:
     result = check(question(), question(id="q002", notes="5 \u2013 6"), encoding="cp1252")
 
     assert [error[:21] for error in result.errors] == ["line 2: Invalid JSON:"]
+
+
+def test_a_byte_order_mark_is_no_error() -> None:
+    # Some editors write one at the start of the file.
+    assert check(question(), encoding="utf-8-sig").errors == []
 
 
 def without(name: str) -> dict[str, Any]:
@@ -114,22 +130,31 @@ def test_every_field_must_be_there(name: str) -> None:
         (question(answer="?"), "answer: Extra inputs"),
         (question(id="Q001"), "id: String should match"),
         (question(id="q1"), "id: String should match"),
+        (question(id="q0001"), "id: String should match"),
+        (question(id="xq001"), "id: String should match"),
         (question(id="q001\n"), "id: String should match"),
         (question(question="  "), "question: must not be blank"),
         (question(expected_answer=""), "expected_answer: must not be blank"),
+        (question(expected_answer="\u200b"), "expected_answer: must not be blank"),
         (question(type="opinion"), "type: Input should be"),
         (question(split="train"), "split: Input should be"),
         (question(numeric={"value": 1234, "unit": "x", "basis": "unknown"}), "numeric.value"),
-        (question(numeric={"value": "1,234", "unit": "x", "basis": "unknown"}), "numeric.value"),
-        (question(numeric={"value": "1e3", "unit": "x", "basis": "unknown"}), "numeric.value"),
+        *(
+            (question(numeric={"value": value, "unit": "x", "basis": "unknown"}), "numeric.value")
+            for value in ("1,234", "1e3", "", "-", ".5", "5.", "+5", "\u0663", "1234\n", "NaN")
+        ),
         (question(numeric={"value": "1", "unit": "", "basis": "unknown"}), "numeric.unit"),
         (question(numeric={"value": "1", "unit": "x", "basis": "both"}), "numeric.basis"),
         (question(numeric={"value": "1", "unit": "x"}), "numeric.basis: Field required"),
+        (question(numeric=question()["numeric"] | {"scale": "x"}), "numeric.scale: Extra inputs"),
         (question(evidence=[evidence(page=0)]), "evidence.0.page"),
         (question(evidence=[evidence(page="1")]), "evidence.0.page"),
         (question(evidence=[evidence(quote=" ")]), "evidence.0.quote: must not be blank"),
         (question(evidence=[evidence(quote="\x07")]), "evidence.0.quote: must not be blank"),
         (question(evidence=[evidence(line=3)]), "evidence.0.line: Extra inputs"),
+        # Postgres takes no NUL, and nothing in the file may write a line of its own.
+        (question(evidence=[evidence(doc_key="fakeco\0")]), "evidence.0.doc_key: String should"),
+        (question(**{"a\nerror: line 9": 1}), r"line 1: a\nerror: line 9: Extra inputs"),
     ],
 )
 def test_a_wrong_field_is_an_error(wrong: dict[str, Any] | str, expected: str) -> None:
@@ -137,6 +162,23 @@ def test_a_wrong_field_is_an_error(wrong: dict[str, Any] | str, expected: str) -
 
     assert [expected in error for error in result.errors] == [True], result.errors
     assert result.questions == []
+
+
+@pytest.mark.parametrize(
+    ("once", "twice", "name"),
+    [
+        ('"split": "dev"', '"split": "test", "split": "dev"', "split"),
+        ('"page": 1', '"page": 9, "page": 1', "page"),
+        ('"value": "1234"', '"value": "9", "value": "1234"', "value"),
+    ],
+)
+def test_a_field_that_is_there_twice_is_an_error(once: str, twice: str, name: str) -> None:
+    line = json.dumps(question())
+    assert once in line
+
+    result = check(line.replace(once, twice))
+
+    assert (result.errors, result.questions) == ([f"line 1: {name} is there twice"], [])
 
 
 @pytest.mark.parametrize("value", ["0", "-12.50", "1234567890123456789.01"])
@@ -156,6 +198,7 @@ def test_an_id_is_used_once() -> None:
     [
         (question(expected_answer=None), "expected_answer is missing"),
         (question(evidence=[]), "evidence is missing"),
+        (question(unanswerable_reason="?"), "only an unanswerable question has a reason"),
         (unanswerable(evidence=[evidence()]), "an unanswerable question has no evidence"),
         (unanswerable(expected_answer="?"), "an unanswerable question has no expected_answer"),
         (unanswerable(numeric=question()["numeric"]), "an unanswerable question has no numeric"),
@@ -184,6 +227,9 @@ def test_the_filing_and_the_page_exist() -> None:
         'the "best" year',  # other quotation marks
         'A 12" pipe',  # the sign for inches
         "\uff11,\uff12\uff13\uff14",  # wide digits: NFKC makes them normal ones
+        "Fakeco's 'own' loss - 7 - small",  # apostrophe, minus and long dash
+        "\u2022No. 8.5",  # docling writes another bullet, and a space after it
+        "8.5, page 9",  # the comma and the last point are not part of a number
     ],
 )
 def test_a_quote_may_be_typed_differently(quote: str) -> None:
@@ -192,20 +238,39 @@ def test_a_quote_may_be_typed_differently(quote: str) -> None:
     assert (result.errors, result.warnings) == ([], [])
 
 
-@pytest.mark.parametrize("quote", ["1,235", "revenue 1,234", "Revenue1,234", "sold 1,234 widgets"])
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "1,235",
+        "revenue 1,234",
+        "Revenue1,234",
+        "sold 1,234 widgets",
+        # Its first or last number goes on.
+        "Revenue 1,23",
+        "Revenue 1",
+        "234 1,111",
+        "No. 8",
+        "No. 8.",
+        "5, page",
+        ".5, page",
+    ],
+)
 def test_a_quote_must_be_on_its_page(quote: str) -> None:
     result = check(question(evidence=[evidence(page=2, quote=quote)]))
 
     assert result.errors == [f"line 1: the quote is not on page 2 of fakeco-ar-fy2024: {quote!r}"]
 
 
-def test_a_quote_that_only_the_pdf_has_is_a_warning() -> None:
-    result = check(question(evidence=[evidence(page=3, quote="The board met four times.")]))
+@pytest.mark.parametrize(
+    "quote",
+    ["The board met four times.", "A long-term plan.", "A long-\nterm plan."],  # typed or copied
+)
+def test_a_quote_that_only_the_pdf_has_is_a_warning(quote: str) -> None:
+    result = check(question(evidence=[evidence(page=3, quote=quote)]))
 
     assert result.errors == []
     assert result.warnings == [
-        "line 1: the parser lost this text on page 3 of fakeco-ar-fy2024:"
-        " 'The board met four times.'"
+        f"line 1: the parser lost this text on page 3 of fakeco-ar-fy2024: {quote!r}"
     ]
 
 
