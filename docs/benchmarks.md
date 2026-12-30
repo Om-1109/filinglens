@@ -728,7 +728,7 @@ With throw-away scripts on a Postgres of their own. The same rules also have tes
 
 A new clone in a temporary folder with its own Postgres, following the README. Only the PDF of
 infy-ar-fy2026 was copied, and the line of the other filing was removed from the manifest. On the same
-machine, with nothing else running.
+machine. Only short commands, such as a look at the logs, ran beside the ingestion.
 
 | Step | Result |
 |---|---|
