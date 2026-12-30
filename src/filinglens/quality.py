@@ -6,6 +6,7 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass, replace
 
+from filinglens.errors import InvalidTableError
 from filinglens.types import BBox, ParsedDocument, ParsedPage, TableBlock, TextBlock, Word
 
 BOX_TOLERANCE_PT = 1.0
@@ -33,6 +34,9 @@ def check_document(document: ParsedDocument, window_pages: int) -> tuple[Checked
 
 
 def _check_page(page: ParsedPage, window_pages: int, last_page: int) -> CheckedPage:
+    for block in page.blocks:
+        if isinstance(block, TableBlock):
+            check_cells(block, page)
     edges = _tables_at_window_edge(page, window_pages, last_page)
     blocks = tuple(
         replace(
@@ -101,6 +105,33 @@ def is_valid_box(box: BBox, width_pt: float, height_pt: float) -> bool:
     )
 
 
+def check_cells(table: TableBlock, page: ParsedPage) -> None:
+    """Raise InvalidTableError if a cell cannot be stored. The database does not check this."""
+    if table.n_rows < 1 or table.n_cols < 1:
+        raise InvalidTableError(f"page {page.page_no}: a table has no rows or no columns")
+    for cell in table.cells:
+        fits = (
+            min(cell.row, cell.col) >= 0
+            and min(cell.row_span, cell.col_span) >= 1
+            and cell.row + cell.row_span <= table.n_rows
+            and cell.col + cell.col_span <= table.n_cols
+        )
+        if not fits:
+            raise InvalidTableError(
+                f"page {page.page_no}: the cell at row {cell.row}, column {cell.col} is outside"
+                f" its table of {table.n_rows} rows and {table.n_cols} columns"
+            )
+        if cell.bbox is None:
+            continue
+        if page.width_pt is None or page.height_pt is None:
+            raise InvalidTableError(f"page {page.page_no}: a table on a page of unknown size")
+        if not is_valid_box(cell.bbox, page.width_pt, page.height_pt):
+            raise InvalidTableError(
+                f"page {page.page_no}: the box of the cell at row {cell.row}, column {cell.col}"
+                " is not on the page"
+            )
+
+
 def _all_text(page: ParsedPage) -> str:
     return "\n".join(_block_text(block) for block in page.blocks)
 
@@ -152,8 +183,8 @@ def dropped_words(table: TableBlock, page: ParsedPage) -> list[Word]:
     then for one near it, so that "1,500" never excuses a lost "500". A word that landed in
     the wrong cell is not dropped, so at last any copy left over in the table counts.
     """
-    printed = [word for word in page.words if word.bbox and _distance(word.bbox, table.bbox) == 0]
-    missing = {index: _fold(word.text) for index, word in enumerate(printed)}
+    printed = [word for word in page.words if word.bbox and distance(word.bbox, table.bbox) == 0]
+    missing = {index: fold(word.text) for index, word in enumerate(printed)}
     cells = [(cell.bbox or table.bbox, _tokens(cell.text)) for cell in table.cells]
     blocks = [
         (block.bbox, _tokens(block.text)) for block in page.blocks if isinstance(block, TextBlock)
@@ -163,7 +194,7 @@ def dropped_words(table: TableBlock, page: ParsedPage) -> list[Word]:
             near = [
                 index
                 for index in missing
-                if (place := printed[index].bbox) and _distance(place, box) <= reach
+                if (place := printed[index].bbox) and distance(place, box) <= reach
             ]
             # Joined words first, or another "Note" could use up the copy that "Note 2" needs.
             _match_joined(missing, near, tokens)
@@ -212,15 +243,15 @@ def _run(parts: list[str], whole: str) -> range:
 
 def _tokens(text: str) -> list[str]:
     # pdftext.py splits its words at a row of dots too.
-    return [_fold(word) for word in re.split(r"\s+|\.{2,}", text) if word]
+    return [fold(word) for word in re.split(r"\s+|\.{2,}", text) if word]
 
 
-def _distance(inner: BBox, box: BBox) -> float:
+def distance(inner: BBox, box: BBox) -> float:
     """From the middle of one box to the edge of the other; 0 if it is inside."""
     x, y = (inner.l + inner.r) / 2, (inner.t + inner.b) / 2
     return max(box.l - x, x - box.r, box.t - y, y - box.b, 0.0)
 
 
-def _fold(text: str) -> str:
+def fold(text: str) -> str:
     """docling changes dashes, quotes and spaces, so make them the same before comparing."""
     return "".join(unicodedata.normalize("NFKC", text).translate(_SAME_SIGNS).split())

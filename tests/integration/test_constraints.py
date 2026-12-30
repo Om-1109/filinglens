@@ -6,7 +6,7 @@ cannot pass because some unrelated rule happened to reject the row.
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, get_args
 from uuid import UUID
 
 import psycopg
@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from filinglens.db.models import Base, Chunk, ExtractedTable, IngestionJob
+from filinglens.tables import Reason
 
 NOW = datetime(2024, 5, 1, 12, 0, tzinfo=UTC)
 # A complete, valid set of fields for an indexed document.
@@ -108,6 +109,17 @@ VALUE_CASES: Cases = [
     ({"value_kind": "dash", "value": Decimal(0)}, "ck_table_values_value_iff_number"),
     ({"value_kind": "unparsed", "value": Decimal(1)}, "ck_table_values_value_iff_number"),
     *[({"value": n}, "ck_table_values_value_finite") for n in NOT_FINITE],
+    ({"unchecked_reasons": ["row", "looks_odd"]}, "ck_table_values_unchecked_reasons"),
+    ({"unchecked_reasons": [""]}, "ck_table_values_unchecked_reasons"),
+    ({"unchecked_reasons": [None]}, "ck_table_values_unchecked_reasons"),
+    ({"unchecked_reasons": ["row", None]}, "ck_table_values_unchecked_reasons"),
+    *[
+        (
+            {"value_kind": kind, "value": None, "unchecked_reasons": ["row"]},
+            "ck_table_values_unchecked_only_if_read",
+        )
+        for kind in ("reference", "unparsed")
+    ],
 ]
 CHUNK_CASES: Cases = [
     ({"chunk_index": -1}, "ck_chunks_chunk_index"),
@@ -516,8 +528,20 @@ def test_table_index_unique_per_document(conn: Connection, rows: Rows, page_doc:
 
 def test_table_value_defaults(conn: Connection, rows: Rows, table_id: int) -> None:
     rows.value(table_id)
-    row = conn.execute(text("SELECT row_path, unit_override FROM table_values")).one()
-    assert tuple(row) == ([], None)
+    row = conn.execute(
+        text("SELECT row_path, unit_override, unchecked_reasons FROM table_values")
+    ).one()
+    assert tuple(row) == ([], None, [])
+
+
+@pytest.mark.parametrize("kind", ["number", "dash", "not_available"])
+def test_table_value_accepts_every_reason_of_the_code(
+    conn: Connection, rows: Rows, table_id: int, kind: str
+) -> None:
+    every = list(get_args(Reason.__value__))
+    value = Decimal(1) if kind == "number" else None
+    rows.value(table_id, value_kind=kind, value=value, unchecked_reasons=every)
+    assert conn.execute(text("SELECT unchecked_reasons FROM table_values")).scalar_one() == every
 
 
 def test_table_value_is_exact_numeric(conn: Connection, rows: Rows, table_id: int) -> None:
@@ -551,7 +575,8 @@ def test_table_value_checks_reject(
 
 
 @pytest.mark.parametrize(
-    "column", ["row_label", "row_path", "column_header", "raw_value", "value_kind"]
+    "column",
+    ["row_label", "row_path", "column_header", "raw_value", "value_kind", "unchecked_reasons"],
 )
 def test_table_value_required_columns(
     conn: Connection, rows: Rows, table_id: int, column: str

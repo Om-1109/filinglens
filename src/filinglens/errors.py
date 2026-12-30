@@ -21,6 +21,10 @@ class OverLimitError(PermanentError):
     """The PDF is larger or longer than the settings allow."""
 
 
+class InvalidTableError(PermanentError):
+    """docling returned a table cell that does not fit its table or page."""
+
+
 class TemporaryError(Exception):
     """A retry may succeed. Windows that are already parsed are not parsed again."""
 

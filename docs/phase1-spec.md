@@ -35,16 +35,16 @@ stack cannot.
 ## 3. ARCHITECTURE
 Modular monolith under src/filinglens:
 cli.py, config.py (settings, logging, fingerprints), errors.py, types.py,
-manifest.py, pdftext.py, parsing.py, safe_parsing.py, quality.py, numbers.py, tables.py,
-chunking.py, embedding.py, pipeline.py, worker.py, reports.py, evalset.py,
-db/models.py, db/session.py.
+manifest.py, pdftext.py, parsing.py, safe_parsing.py, quality.py, numbers.py, units.py,
+printed.py, tables.py, chunking.py, embedding.py, pipeline.py, worker.py, reports.py,
+evalset.py, db/models.py, db/session.py.
 
 - Only parsing.py imports docling. It converts output to frozen dataclasses in
   types.py: ParsedDocument, ParsedPage, TextBlock, TableBlock.
 - pdftext.py reads the PDF's own text and words with pdfium. safe_parsing.py runs the
   child process, its limits and the window cache. It does not import docling, which only
   the child needs: importing it takes 384 MB, against 37 MB without it.
-- quality, numbers, tables and chunking are pure functions: no DB, no files.
+- quality, numbers, units, printed, tables and chunking are pure functions: no DB, no files.
 - pipeline.py receives the parser and embedder as plain callables.
 - No repository classes, service layer, DI framework or plugin system.
 
@@ -96,9 +96,12 @@ flags text[] default '{}'.
 table_values: PK (table_id FK CASCADE, row_index, col_index), indexes CHECK >= 0;
 row_label; row_path text[] default '{}'; column_header; raw_value; value numeric
 null; value_kind CHECK (number, dash, not_available, reference, unparsed);
-unit_override null.
+unit_override null; unchecked_reasons text[] default '{}' (migration 0002).
   CHECK value is set if and only if value_kind = number.
   CHECK value is finite: > '-Infinity' and < 'Infinity'.
+  CHECK unchecked_reasons <@ (row, column, section, unit, sign, duplicate, no_text_layer).
+  <@ also rejects a null in the array. Section 14 explains each reason.
+  CHECK only number, dash and not_available may have reasons.
 
 chunks: (document_id, page_no) FK document_pages CASCADE; chunk_index CHECK >= 0;
 kind CHECK (text, table); table_id null; content;
@@ -249,7 +252,7 @@ Quality checks
 - Table flags: no_header, window_edge, possible_continuation, ragged_grid,
   missing_cell_bbox (a cell with a number has no bounding box), and those of section 14:
   dropped_words, dropped_number, misplaced_number, unchecked_numbers, merged_values,
-  overlapping_cells, signature_block.
+  overlapping_cells, signature_block, changed_number (the PDF prints another sign or brackets).
 - Do not merge tables across pages. Only flag them.
 - Docling has no implemented table confidence score, so do not rely on one.
 
@@ -531,13 +534,24 @@ Each rule is stated in the section named; this list records why.
 - pdftext.py and safe_parsing.py are added to the module list (3): the parent process would
   otherwise have to import docling.
 - Limits of 900 s per window, 200 MB and 2,000 pages, and low_text below 50 characters (5).
+
+Added 2026-12-30, after the review of step 6:
+- A value is unchecked until the page proves every part of it (14). Before, a number was checked
+  unless one of many rules found a fault, and the review found wrong units, sections and headings
+  that no rule looked for.
+- Migration 0002 adds table_values.unchecked_reasons (4): the table flag alone does not say which
+  number is doubtful, or why.
+- A number without a clear unit is unchecked too (14): 51 without "crore" or "%" is no fact.
+- The reason duplicate (4, 14): if two numbers have the same description, nothing tells a reader
+  which one is meant, even if the report itself prints the label twice.
+- printed.py is added to the module list (3). It holds what the PDF prints; tables.py what
+  docling claims.
 - The 5% rule also holds for short documents (5): under 20 pages, one failed page fails the
   document.
 
-## 14. CHECKS FOR STEPS 5 AND 6 (APPROVED 2026-12-28; STEP 5 PART BUILT)
-The counts come from one report, infy-ar-fy2026
-(docs/benchmarks.md). None needs a schema change: flags is a text array without a
-fixed list, and value_kind already has unparsed. No check moves or repairs a number.
+## 14. CHECKS FOR STEPS 5 AND 6 (APPROVED 2026-12-28; STEP 6 REWRITTEN 2026-12-30)
+The counts come from one report, infy-ar-fy2026 (docs/benchmarks.md). No check moves or repairs
+a number.
 
 Step 5, words and positions
 - Rotated pages: 81 of 383 pages are stored turned by 90 degrees. Turn pdfium's word boxes
@@ -555,28 +569,77 @@ Step 5, words and positions
   alarm (page 132): pdfium cannot read the "fi" of "Process-specific".
 
 Step 6, tables and numbers
-- Misplaced numbers: a number passes only if all of these hold. Otherwise flag the table
-  misplaced_number and store that value as unparsed, with its raw_value.
-  1. The label printed on its line is in the same table row.
-  2. Its row's label does not start below it on the page, unless that label spans rows.
-  3. The year printed above it is the year in its column header.
-  4. Its cell is not marked as a column header.
-- Unchecked numbers: a number with no label on its line and none in its row cannot be
-  judged by rule 1 or 2. It is unchecked, not correct, and no output may call it correct.
-  Keep its value, flag the table unchecked_numbers, and save the count per document in the
-  job's metrics, which stats adds up. Seen: 788 of 9,793.
-- Two numbers in one cell: flag merged_values and store the cell as unparsed. A header cell
-  with two years printed side by side counts too, because the year of its values is then
-  unknown. Skip tables of contents and cells of running text: they caused 6 of the 8 false
-  alarms. The other 2 are headings that join a meeting number and its date, so do not flag
-  a header cell for anything but two years.
-- Overlapping cells: flag overlapping_cells. If only header cells overlap, join their text
-  from top to bottom. If a cell with a number overlaps another, store it as unparsed.
-  Seen: 14 tables, header cells only.
+docling's cells are a claim. The PDF's own words and their places are the evidence.
+
+- A value is unchecked until the page proves every part of it. Each part without proof is one of
+  its unchecked_reasons. No reason means checked: the page agrees with every part. It does not
+  mean that a person has confirmed it, so no output may call it correct.
+  - row: its whole label is printed on its line, and nothing of another row is. No proof: a label
+    that lost a word, ends in the middle ("Loans to", an open bracket), goes on in the next row or
+    covers several rows with values; an empty label column; another text between label and number;
+    a line whose numbers are stored in two rows.
+    docling can join a title to the label above or below it, so several printed lines are one
+    label only if they start at the same edge and either the next line can only be the rest (a
+    small letter, an open bracket, a remark in brackets), or the lines are closer to each other
+    than to other rows and the line had no room for the next word.
+  - column: a whole heading of this column alone is printed over it, in the nearest header, and no
+    other text is. No proof: a heading that lost a word, is missing beside other headings, or
+    stands nearer to another column; a heading of its line that is in no cell.
+  - section: every title over it surely applies, each is printed between the rows it is stored
+    between, and none is lost, also not in the label above it or in the heading of the labels.
+  - unit: its own unit, or the unit of the whole table, is printed and clear. Only a number needs
+    a unit; a dash or NA does not.
+  - sign: the PDF prints exactly its characters, and beside them no sign or word that is in no
+    cell. A lost minus sign may stand at the left edge of the column.
+  - duplicate: the table has another value with the same section, label and heading.
+  - no_text_layer: the page has no words to compare with.
+- A number that the page contradicts is unparsed, with its raw_value kept.
+  misplaced_number: only labels of other rows are on its line, or its label starts below it, or
+  another year or only headings of other columns are printed over it, or docling marked it as a
+  header. changed_number: the PDF prints it with another sign or with brackets.
+  A dash or NA that is contradicted stays what it is, with the reason.
+- unchecked_numbers flags a table with an unchecked number. The count per document is saved in the
+  job's metrics, which stats adds up.
+- A section title is stored in row_path only for the rows that surely belong to it: until the
+  indentation ends, until the title's own total ("Total expenses"), or until the next title in the
+  middle of the table. After that the section is unsure, so the title is left out and the numbers
+  get the reason section. Indentation is measured on the printed words, not on docling's boxes.
+- Values that are lost without a sign would be the worst case, so these are kept as unparsed:
+  two numbers in one cell, a number that shares its cell with words of a label or heading, a
+  header cell with two years side by side (merged_values); a number that overlaps another cell
+  (overlapping_cells); a value that is no plain number, such as "45 days", "2.5x" or a lone mark.
 - Signature blocks: if a table has "DIN" or "Membership No." beside a job title, and no
-  amounts, flag signature_block and write no table_values. Seen: 11 blocks; the words alone
-  also matched 2 normal tables, so test the "no amounts" part on both. Treat docling's
-  document_index (table of contents, 2 seen) the same way.
+  amounts, flag signature_block and write no table_values. Treat docling's document_index (a table
+  of contents) the same way.
+
+Units
+- unit_override is the unit of a value's own cell, row, section or column: "%", "per share",
+  "shares", "number", a measure such as "days", or a unit of money as printed. It wins over the
+  unit of the table. NULL means that the table's unit applies.
+- It is "unknown" if the text speaks of a unit, or may count something ("Permanent employees"),
+  but does not say clearly what the unit of the value is; if row and column disagree; or if the
+  currency sign in the cell does not fit.
+- The table's unit counts only if it is printed for the whole table: alone on top of it, over its
+  labels ("Particulars (₹ in crore)"), in its title, or at most 30 points above it. A line for the
+  whole page ("unless otherwise stated") counts if the table has none and no table stands between.
+  Two different units, half a unit or one that is not understood leave it unknown. The part after
+  "except" is not the unit.
+- Unit and basis are never carried over from another page. (Owner, 2026-12-28.)
+
+Other rules
+- basis needs evidence from a heading, a running header, the table's own header or the note
+  "form an integral part of the ... statements". A sentence that mentions a basis is none.
+  A basis printed over some of the columns only leaves the table's basis unknown.
+- possible_continuation: the heading says "contd.", or the table opens its page and the page
+  before ends with a table of as many columns. no_header: no header text over the values.
+  ragged_grid: the rows with values do not all have the same number of values.
+- A column of serial numbers (Sl. No.) is reference, like a Note column, below its own heading.
+- A header applies until the next header. A row with a label and only values is no header, even if
+  docling marks it: its values are unparsed. So is a labelled line of numbers that look like years
+  below the header.
+- 411,28,14,745 is good grouping: only the crores may have three digits. A number with a
+  leading zero, such as a director's number, is unparsed.
+- A cell outside the grid or with an impossible box is a permanent error.
 
 Test on a second report (step 6)
 - The rules were tuned on infy-ar-fy2026, so its results do not show that they are reliable.
@@ -587,6 +650,11 @@ Test on a second report (step 6)
 - Do not tune the rules on that report before its results are written down. If they change
   afterwards, it no longer counts as an independent test.
 - Until then, do not call the rules reliable anywhere.
+
+Open item, not to be built yet
+- The owner may give the page ranges of the consolidated and the standalone statements of each
+  document in the manifest, so that fewer tables have an unknown basis. To be decided after the
+  test on a second report.
 
 Not covered: a header whose words are all kept but joined to the wrong column, such as
 "Amortized" on PDF page 313. The overlap flag happened to catch that one.

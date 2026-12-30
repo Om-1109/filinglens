@@ -226,6 +226,16 @@ class TableValue(Base):
         CheckConstraint(
             "value > '-Infinity' AND value < 'Infinity'", name="ck_table_values_value_finite"
         ),
+        CheckConstraint(
+            "unchecked_reasons <@ ARRAY['row', 'column', 'section', 'unit', 'sign', 'duplicate',"
+            " 'no_text_layer']::text[]",
+            name="ck_table_values_unchecked_reasons",
+        ),
+        CheckConstraint(
+            "cardinality(unchecked_reasons) = 0"
+            " OR value_kind IN ('number', 'dash', 'not_available')",
+            name="ck_table_values_unchecked_only_if_read",
+        ),
     )
 
     table_id: Mapped[int] = mapped_column(BigInteger)
@@ -238,6 +248,7 @@ class TableValue(Base):
     value: Mapped[Decimal | None]
     value_kind: Mapped[str]
     unit_override: Mapped[str | None]
+    unchecked_reasons: Mapped[list[str]] = mapped_column(server_default="{}")
 
 
 class Chunk(Base):

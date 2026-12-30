@@ -91,6 +91,7 @@ warn_required_dynamic_aliases = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["scripts"]
 addopts = ["--strict-markers", "--strict-config", "-ra"]
 markers = [
   "slow: uses real docling and the bge model (downloads, minutes)",
