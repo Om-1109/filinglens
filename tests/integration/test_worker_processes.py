@@ -225,7 +225,10 @@ def test_a_stop_signal_gives_the_job_back(
     wait_until(lambda: bool(lines(pdf, f"in-{stage}")))
     assert process.pid
 
-    send(process.pid)
+    with db.connect() as connection:
+        # It cannot give the job back and end before the last signal has arrived.
+        connection.execute(text("SELECT FROM ingestion_jobs FOR UPDATE"))
+        send(process.pid)
     process.join(20)
 
     assert process.exitcode == 0
