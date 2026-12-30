@@ -13,9 +13,9 @@ from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
-from filinglens.config import ParseOptions, Settings
+from filinglens.config import LOG_FORMAT, ParseOptions, Settings
 from filinglens.db.session import make_engine
-from filinglens.errors import ConfigError, ManifestError
+from filinglens.errors import ConfigError, ManifestError, ProgramChangedError
 from filinglens.manifest import MANIFEST_PATH, PDF_DIR, CheckResult, check, pdf_path, sync
 from filinglens.pipeline import Beat, Prepared, index_fingerprint, prepare
 from filinglens.reports import failures, sample_tables, stats
@@ -31,21 +31,23 @@ _UNDEFINED = ("42P01", "42703")  # Postgres: a table or a column is missing
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(format=LOG_FORMAT)
     logging.getLogger("filinglens").setLevel(logging.INFO)
     run: Callable[[argparse.Namespace], int] = args.run
     try:
         return run(args)
-    except (ManifestError, ConfigError, OSError) as exc:
+    except (ManifestError, ConfigError, ProgramChangedError, OSError) as exc:
         message = str(exc)
-    except OperationalError as exc:
-        message = f"the database cannot be used: {str(exc.orig).splitlines()[0]}"
-    except ProgrammingError as exc:
-        if getattr(exc.orig, "sqlstate", None) not in _UNDEFINED:
+    except (OperationalError, ProgrammingError) as exc:
+        sqlstate = getattr(exc.orig, "sqlstate", None)
+        if sqlstate in _UNDEFINED:
+            message = "the database has no tables or old ones, run: uv run alembic upgrade head"
+        elif sqlstate and isinstance(exc, ProgrammingError):
             raise
-        message = "the database has no tables or old ones, run: uv run alembic upgrade head"
-    except KeyboardInterrupt:
-        message = "stopped; a job that was running is free again after 5 minutes"
+        else:  # also for an unknown option in the URL
+            message = f"the database cannot be used: {str(exc.orig).splitlines()[0]}"
+    except KeyboardInterrupt:  # only before the first job: see stop_on_signals
+        message = "stopped"
     print(f"error: {message}", file=sys.stderr)
     return 1
 
@@ -114,18 +116,22 @@ def _ingest(args: argparse.Namespace) -> int:
     settings = _settings()
     engine = make_engine(settings)
     fingerprint = index_fingerprint(ParseOptions())
+    doc_keys = [row.doc_key for row in result.rows if args.company in (None, row.symbol)]
     with Session(engine) as session, session.begin():
         orphans = sync(session, result.rows)
     # In a transaction of its own. The sync locks the filings, and adding a job can wait for a
     # worker that is writing its filing. That worker would wait for the sync: a deadlock.
     with Session(engine) as session, session.begin():
-        added = enqueue(session, fingerprint, args.company, retry_failed=args.retry_failed)
+        added = enqueue(session, fingerprint, doc_keys, retry_failed=args.retry_failed)
     for doc_key in orphans:
-        print(f"warning: {doc_key} is stored but no longer in the manifest", file=sys.stderr)
+        print(
+            f"warning: {doc_key} is no longer in the manifest, it stays in the database as it is",
+            file=sys.stderr,
+        )
     print(f"new jobs: {added}")
     is_done = _drain(engine, settings, fingerprint)
     with engine.connect() as connection:
-        failed = failures(connection, fingerprint, args.company)
+        failed = failures(connection, fingerprint, doc_keys)
     for failure in failed:
         print(f"error: {failure}", file=sys.stderr)
     if failed:
@@ -179,7 +185,7 @@ def _drain(engine: Engine, settings: Settings, fingerprint: str) -> bool:
 
     work = _work(settings, Embedder(local_model()))
     results = drain(engine, fingerprint, work, stop_on_signals())
-    print(f"jobs: {', '.join(f'{count} {name}' for name, count in results.items())}")
+    print(f"jobs: {', '.join(f'{count} {name}' for name, count in results.items()) or 'none'}")
     left = active_jobs(engine)
     if left:
         print(f"stopped, jobs that are left: {left}", file=sys.stderr)

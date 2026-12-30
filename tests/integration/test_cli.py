@@ -1,6 +1,8 @@
 """The commands that use the database, from the manifest to the stored rows."""
 
+import re
 import sys
+import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -16,7 +18,7 @@ from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session
 from workerutil import load_fake, no_download, query, rows_per_table, run, token_spans, wait_until
 
-from filinglens import cli, manifest, pipeline, reports, worker
+from filinglens import chunking, cli, manifest, pipeline, reports, worker
 from filinglens.cli import main
 from filinglens.config import ParseOptions, Settings
 from filinglens.db.session import make_engine
@@ -165,8 +167,35 @@ def test_a_filing_that_cannot_be_read_is_reported_until_it_is_stored(
     write_pdf(project.pdfs / "fakeco-c.pdf", "Mangoes")
     assert whole != (project.pdfs / "fakeco-c.pdf").read_bytes()
     project.write(line("fakeco-a", "FAKECO"), line("fakeco-c", "FAKECO"))
-    assert main(["ingest", "--company", "FAKECO"]) == 1  # fakeco-b is still in the database
-    assert "warning: fakeco-b is stored but no longer in the manifest" in capsys.readouterr().err
+    assert main(["ingest", "--company", "FAKECO"]) == 0  # the manifest does not want fakeco-b
+    assert "warning: fakeco-b is no longer in the manifest" in capsys.readouterr().err
+
+
+def test_a_filing_that_left_the_manifest_stays_as_it_is(
+    project: Project,
+    own_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["ingest"]) == 0
+    (old,) = query(own_engine, "SELECT DISTINCT index_fingerprint FROM documents")
+    (project.pdfs / "shamco-a.pdf").unlink()
+    project.write(line("fakeco-a", "FAKECO"), line("fakeco-b", "FAKECO"))
+    monkeypatch.setattr(chunking, "LEAD_TOKENS", 0)  # so that every filing is indexed again
+    capsys.readouterr()
+
+    assert main(["ingest"]) == 0
+
+    captured = capsys.readouterr()
+    assert "new jobs: 2\n" in captured.out
+    assert "warning: shamco-a is no longer in the manifest" in captured.err
+    kept = "SELECT doc_key FROM documents WHERE index_fingerprint = "
+    assert query(own_engine, f"{kept} '{old[0]}'") == [("shamco-a",)]
+    assert rows_per_table(own_engine)["chunks"] == 6
+
+
+def fake_work() -> worker.Work:
+    return cli._work(Settings(), sys.modules["filinglens.embedding"].Embedder(Path()))
 
 
 def test_ingest_while_a_worker_writes_a_filing(
@@ -187,9 +216,8 @@ def test_ingest_while_a_worker_writes_a_filing(
 
     monkeypatch.setattr(pipeline, "store", slow_store)
     fingerprint = index_fingerprint(ParseOptions())
-    work = cli._work(Settings(), sys.modules["filinglens.embedding"].Embedder(Path()))
     with ThreadPoolExecutor() as pool:
-        done = pool.submit(worker.drain, own_engine, fingerprint, work, Event())
+        done = pool.submit(worker.drain, own_engine, fingerprint, fake_work(), worker.Stop())
         assert is_writing.wait(30)
 
         assert main(["ingest"]) == 0
@@ -199,7 +227,7 @@ def test_ingest_while_a_worker_writes_a_filing(
     assert query(own_engine, jobs) == [("succeeded", 1, None)]
 
 
-def test_a_failure_with_other_settings_is_not_reported(
+def test_a_filing_is_reported_with_the_error_of_these_settings(
     project: Project, own_engine: Engine
 ) -> None:
     (project.pdfs / "fakeco-b.pdf").write_bytes(b"%PDF-1.4 cut off")
@@ -207,8 +235,88 @@ def test_a_failure_with_other_settings_is_not_reported(
     assert main(["ingest"]) == 1
 
     with own_engine.connect() as connection:
-        assert len(reports.failures(connection, index_fingerprint(ParseOptions()))) == 1
-        assert reports.failures(connection, "other settings") == []
+        fingerprint = index_fingerprint(ParseOptions())
+        (mine,) = reports.failures(connection, fingerprint, ["fakeco-b"])
+        assert mine.startswith("fakeco-b: UnreadablePdfError: ")
+        (other,) = reports.failures(connection, "other settings", ["fakeco-b"])
+        assert other == "fakeco-b: not stored with these settings"
+        assert reports.failures(connection, fingerprint, ["fakeco-a"]) == []
+
+
+def test_ingest_reports_a_filing_that_was_stored_with_other_settings_meanwhile(
+    project: Project, own_engine: Engine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """By a worker that was started before the settings were changed."""
+    assert main(["ingest"]) == 0
+    run(own_engine, "UPDATE documents SET index_fingerprint = 'older' WHERE id = 1")
+    run(own_engine, "INSERT INTO ingestion_jobs (document_id, index_fingerprint) VALUES (1, 'old')")
+    claimed = worker.claim(own_engine, "old")
+    assert claimed
+
+    def finish_later() -> str:
+        time.sleep(0.5)
+        return worker.run(own_engine, claimed, "old", fake_work(), worker.Stop())
+
+    with ThreadPoolExecutor() as pool:
+        done = pool.submit(finish_later)
+        assert main(["ingest"]) == 1
+        assert done.result() == "succeeded"
+
+    captured = capsys.readouterr()
+    assert "jobs: none\n" in captured.out
+    assert "error: fakeco-a: not stored with these settings\n" in captured.err
+    assert main(["ingest"]) == 0
+
+
+@pytest.mark.parametrize("command", ["ingest", "worker"])
+def test_a_job_that_was_killed_at_its_last_attempt_is_reported(
+    project: Project, own_engine: Engine, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    assert main(["ingest"]) == 0
+    run(own_engine, "UPDATE documents SET index_fingerprint = 'old' WHERE id = 1")
+    run(
+        own_engine,
+        "INSERT INTO ingestion_jobs (document_id, index_fingerprint, status, attempts,"
+        " lease_token, lease_expires_at) SELECT 1, index_fingerprint, 'running', 3,"
+        " gen_random_uuid(), now() - interval '1 s' FROM documents WHERE id = 2",
+    )
+
+    assert main([command]) == 1
+
+    captured = capsys.readouterr()
+    assert "jobs: 1 failed\n" in captured.out
+    assert ("error: fakeco-a: lease_expired: " in captured.err) == (command == "ingest")
+
+
+def test_a_changed_program_ends_ingest(
+    project: Project,
+    own_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The parser is a new process, so it has the code that is on the disk now.
+    monkeypatch.setattr("filinglens.config.PARSE_CODE_VERSION", 99)
+
+    assert main(["ingest"]) == 1
+
+    error = capsys.readouterr().err
+    assert "error: the program or a library was changed" in error
+    assert "Traceback" not in error
+    jobs = "SELECT DISTINCT status, attempts FROM ingestion_jobs"
+    assert query(own_engine, jobs) == [("queued", 0)]
+
+
+def test_ctrl_c_before_the_first_job(
+    project: Project, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def interrupted(*args: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "sync", interrupted)
+
+    assert main(["ingest"]) == 1
+
+    assert capsys.readouterr().err == "error: stopped\n"
 
 
 def test_a_failure_of_another_company_does_not_matter(project: Project) -> None:
@@ -245,14 +353,16 @@ def test_a_stopped_run_says_what_is_left(
     capsys: pytest.CaptureFixture[str],
     command: str,
 ) -> None:
-    stop = Event()
+    stop = worker.Stop()
     stop.set()
     with monkeypatch.context() as patch:
         patch.setattr(cli, "stop_on_signals", lambda: stop)
         assert main(["ingest"]) == 1
         assert main([command]) == 1
 
-    assert capsys.readouterr().err.count("stopped, jobs that are left: 3\n") == 2
+    error = capsys.readouterr().err
+    assert error.count("stopped, jobs that are left: 3\n") == 2
+    assert "not stored" not in error  # it says that already
     assert main([command]) == 0
 
 
@@ -352,6 +462,25 @@ def test_sample_tables(
     assert out.read_text() == page
 
 
+def test_the_seed_decides_which_tables_are_shown(
+    project: Project, own_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Several per company, so that two random choices do not agree by chance.
+    monkeypatch.setattr(reports, "TABLES_PER_COMPANY", 6)
+    assert main(["ingest"]) == 0
+    add_tables(own_engine)
+
+    def shown(seed: str) -> list[str]:
+        assert main(["sample-tables", "--seed", seed]) == 0
+        page = Path(f"data/verification/sample-tables-{seed}.html").read_text()
+        return re.findall(r"PDF page \d+, table \d+|(?:fakeco|shamco)-[ab]", page)
+
+    first = shown("7")
+
+    assert shown("7") == first
+    assert shown("8") != first
+
+
 def test_sample_tables_while_a_filing_is_replaced(
     project: Project, own_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -370,9 +499,48 @@ def test_sample_tables_while_a_filing_is_replaced(
     assert Path("data/verification/sample-tables-7.html").read_text().count("<h2>") == 4
 
 
+@pytest.mark.parametrize(
+    "content", [b"%PDF-1.4 another file", b"no PDF", None], ids=["another", "no PDF", "missing"]
+)
+def test_sample_tables_needs_the_pdf_that_was_stored(
+    project: Project,
+    own_engine: Engine,
+    capsys: pytest.CaptureFixture[str],
+    content: bytes | None,
+) -> None:
+    assert main(["ingest"]) == 0
+    add_tables(own_engine)
+    pdf = project.pdfs / "shamco-a.pdf"
+    pdf.unlink()
+    if content is not None:
+        pdf.write_bytes(content)
+
+    assert main(["sample-tables", "--seed", "7"]) == 1
+
+    error = capsys.readouterr().err
+    assert "error: " in error
+    assert "shamco-a.pdf" in error
+    assert "Traceback" not in error
+    assert not Path("data/verification/sample-tables-7.html").exists()
+
+
+def database(engine: Engine) -> Engine:
+    """The same database, connected as the commands do it."""
+    url = engine.url.render_as_string(hide_password=False)
+    return make_engine(Settings.model_validate({"database_url": url}))
+
+
+def test_a_connection_that_ended_is_replaced(own_engine: Engine) -> None:
+    engine = database(own_engine)
+    ((process,),) = query(engine, "SELECT pg_backend_pid()")
+
+    run(own_engine, f"SELECT pg_terminate_backend({process})")
+
+    assert query(engine, "SELECT 1") == [(1,)]
+
+
 def test_an_error_of_the_database_does_not_show_what_was_sent(own_engine: Engine) -> None:
-    url = own_engine.url.render_as_string(hide_password=False)
-    engine = make_engine(Settings.model_validate({"database_url": url}))
+    engine = database(own_engine)
 
     with engine.connect() as connection, pytest.raises(ProgrammingError) as caught:
         connection.execute(text("SELECT :content FROM nothing"), {"content": "Secret mangoes"})
@@ -387,6 +555,13 @@ def test_an_error_of_the_database_does_not_show_what_was_sent(own_engine: Engine
         ("", "FILINGLENS_DATABASE_URL is not set"),
         ("not a url", "FILINGLENS_DATABASE_URL is not a valid URL"),
         ("postgresql+psycopg://a:secret@127.0.0.1:1/x", "the database cannot be used: "),
+        ("postgresql+psycopg://a:secret@127.0.0.1:1/x?ssl=1", "the database cannot be used: "),
+        # A password must have its special characters escaped, or a part of it becomes the host.
+        ("postgresql+psycopg://a:secret@secret@127.0.0.1:1/x", 'write "%40" for "@"'),
+        ("postgresql+psycopg://a:x@secret:secret@127.0.0.1:1/x", "FILINGLENS_DATABASE_URL is not"),
+        ("postgresql+psycopg://a:x@127.0.0.1:secret/x", "FILINGLENS_DATABASE_URL is not"),
+        ("postgresql://a:secret@127.0.0.1:1/x", "FILINGLENS_DATABASE_URL must start with"),
+        ("mysql://a:secret@127.0.0.1:1/x", "FILINGLENS_DATABASE_URL must start with"),
     ],
 )
 @pytest.mark.parametrize("command", [["ingest"], ["worker"], ["stats"]])
@@ -403,7 +578,8 @@ def test_a_wrong_database_url_gives_a_clear_message(
     assert main(command) == 1
 
     error = capsys.readouterr().err
-    assert f"error: {message}" in error
+    assert error.count("error: ") == 1
+    assert message in error
     assert "secret" not in error
     assert "Traceback" not in error
 

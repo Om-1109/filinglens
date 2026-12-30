@@ -1,7 +1,8 @@
 """Real worker processes with a fake parser and a fake embedder.
 
 Files beside a PDF steer them: while NAME.hang-parse exists, parsing NAME.pdf hangs, and so on.
-Each process writes its number to a file first, so that a test knows when it is there.
+Each process writes its number to a file first, so that a test knows when it is there. A process
+that hangs with "deaf" ignores KeyboardInterrupt, as psycopg does while a database does not answer.
 """
 
 import hashlib
@@ -10,6 +11,7 @@ import os
 import signal
 import time
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from datetime import date
 from functools import partial
 from multiprocessing.context import SpawnProcess
@@ -59,6 +61,11 @@ def hang(pdf: Path, stage: str, beat: Beat = lambda: None) -> None:
         while mark(pdf, f"hang-{stage}").exists():
             beat()
             time.sleep(0.05)
+    if mark(pdf, f"deaf-{stage}").exists():
+        add_line(pdf, f"in-{stage}", os.getpid())
+        while True:
+            with suppress(KeyboardInterrupt):
+                time.sleep(60)
 
 
 class FakeParser:

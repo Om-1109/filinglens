@@ -1,5 +1,8 @@
 """Errors whose message is shown to the user as it is, without a traceback."""
 
+import traceback
+from pathlib import Path
+
 
 class ManifestError(Exception):
     """The manifest, or a PDF it names, cannot be used."""
@@ -7,6 +10,10 @@ class ManifestError(Exception):
 
 class ConfigError(Exception):
     """A setting is missing or wrong."""
+
+
+class ProgramChangedError(Exception):
+    """The code or a library is not the one that the running command was started with."""
 
 
 class PermanentError(Exception):
@@ -47,3 +54,9 @@ class ParseMemoryError(TemporaryError):
 
 class TooManyFailedPagesError(TemporaryError):
     """More than 5% of the pages could not be parsed."""
+
+
+def place(error: Exception) -> str:
+    """Where an error of other code happened. Its message can quote a filing, so it is left out."""
+    last = traceback.extract_tb(error.__traceback__)[-1]
+    return f"in {Path(last.filename).name}, line {last.lineno}"

@@ -330,20 +330,27 @@ Worker
 - Claim in one short transaction, FOR UPDATE SKIP LOCKED, ordered by run_after,
   id. Eligible: queued and due, or running with an expired lease; attempts must
   be below max_attempts. Set a new lease_token and increment attempts at claim.
+  Attempts with another fingerprint do not count.
 - Lease 5 minutes, renewed at least every minute, including between embedding
-  batches. Expired jobs with no attempts left become failed.
+  batches. Expired jobs with no attempts left become failed, and the next worker reports them.
 - Backoff: random(0, min(900, 30 * 2^attempts)) seconds.
 - Permanent errors fail at once: not a PDF, encrypted, hash mismatch, over
-  limits. Temporary errors retry: timeout, memory, DB connection.
+  limits. Temporary errors retry: timeout, memory, DB connection, an error of the operating system.
+  Any other error is a fault of the program and fails at once.
 - SIGINT/SIGTERM: stop claiming, kill the child, return the job to queued and
   give back the attempt. A final write that has begun is finished first. A second signal ends the
-  process at once, and the job is free again when its lease ends.
+  process at once, and the job is free again when its lease ends. Two signals within half a second
+  count as one: `timeout` and `uv run` both pass a signal on.
 - A worker ends when no job is queued or running. It waits for jobs that are due later and for
   jobs of other workers, because nobody else would take over the job of a killed worker.
 - If the lease cannot be renewed because the database is away, the work goes on: the token is
-  checked before anything is written.
+  checked before anything is written. At any other moment the worker waits up to 5 minutes for the
+  database.
+- The parse child is a new process and reads the code from the disk again. If its parse fingerprint
+  is not that of the worker, nothing is parsed: the job is given back and the worker ends.
 - error_message and the log never hold text of a filing. docling's own message can quote it, and
-  Postgres repeats a refused row, so only their kind and the place in the code are kept.
+  Postgres repeats a refused row, so only their kind and the place in the code are kept. docling's
+  log lines are dropped for the same reason.
 - ingest commits the sync before it adds the jobs. The sync locks the documents, and adding a job can
   wait for a worker's final write, which needs its document: in one transaction this is a deadlock.
 - Commands that only read run their queries in one REPEATABLE READ transaction, so that a filing
@@ -355,9 +362,12 @@ Worker
 filinglens manifest check [--write-hashes]  (fills empty hashes only)
 filinglens ingest [--company SYMBOL] [--retry-failed]  (manifest check, sync, enqueue,
                           drain; stops before sync if the check reports any error)
-                          A filing that failed with the same fingerprint is not tried
-                          again without --retry-failed, but it is reported and the exit
-                          code is 1. --company limits the new jobs, not the drain.
+                          A filing whose last try with the same fingerprint failed is not
+                          tried again without --retry-failed. At the end every filing of the
+                          manifest that is not stored with this fingerprint is reported, and
+                          the exit code is 1. A filing that left the manifest stays as it is,
+                          with a warning. --company limits the new jobs and the report, not
+                          the drain.
 filinglens worker        (drain the queue only; exit code 1 if a job failed or is left)
 filinglens stats         (per company + totals: documents, pages, chunks, tables,
                           values, unchecked numbers, failed jobs, flag counts,

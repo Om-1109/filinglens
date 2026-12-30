@@ -2,13 +2,14 @@
 
 import os
 import signal
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 from pdfutil import write_pdf
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 from workerutil import (
     FINGERPRINT,
@@ -22,6 +23,7 @@ from workerutil import (
     wait_until,
 )
 
+from filinglens.db.models import Document
 from filinglens.worker import enqueue
 
 JOBS = "SELECT status, attempts, error_code FROM ingestion_jobs ORDER BY id"
@@ -39,7 +41,7 @@ def write_filings(folder: Path, *names: str) -> list[Path]:
 
 def add_jobs(engine: Engine, fingerprint: str = FINGERPRINT) -> None:
     with Session(engine) as session, session.begin():
-        enqueue(session, fingerprint)
+        enqueue(session, fingerprint, session.scalars(select(Document.doc_key)).all())
 
 
 def is_gone(pid: str) -> bool:
@@ -194,16 +196,36 @@ def test_a_worker_that_was_frozen_for_too_long_writes_nothing(db: Engine, pdf: P
     assert query(db, JOBS) == [("succeeded", 2, None)]
 
 
+def ctrl_c(pid: int) -> None:
+    os.killpg(pid, signal.SIGINT)  # as a terminal does: to the parser as well
+
+
+def terminate(pid: int) -> None:
+    os.kill(pid, signal.SIGTERM)
+
+
+def terminate_twice(pid: int) -> None:
+    """As `timeout 60 uv run filinglens ingest` does: both programs pass the signal on."""
+    os.kill(pid, signal.SIGTERM)
+    time.sleep(0.01)
+    os.kill(pid, signal.SIGTERM)
+
+
 @pytest.mark.parametrize("stage", ["parse", "embed"])
-def test_ctrl_c_gives_the_job_back(
-    db: Engine, pdf: Path, stage: str, capfd: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("send", [ctrl_c, terminate, terminate_twice])
+def test_a_stop_signal_gives_the_job_back(
+    db: Engine,
+    pdf: Path,
+    stage: str,
+    send: Callable[[int], None],
+    capfd: pytest.CaptureFixture[str],
 ) -> None:
     mark(pdf, f"hang-{stage}").touch()
     process = start_worker(db, pdf.parent)
     wait_until(lambda: bool(lines(pdf, f"in-{stage}")))
     assert process.pid
 
-    os.killpg(process.pid, signal.SIGINT)  # as a terminal does: to the parser as well
+    send(process.pid)
     process.join(20)
 
     assert process.exitcode == 0
@@ -226,6 +248,22 @@ def test_a_second_ctrl_c_ends_it_at_once(db: Engine, pdf: Path) -> None:
         assert process.exitcode not in (None, 0)
 
     assert query(db, CONTENT) == [(1, "Old mangoes")]
+
+
+def test_a_second_ctrl_c_ends_a_worker_that_hangs(
+    db: Engine, pdf: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    mark(pdf, "deaf-embed").touch()
+    process = start_worker(db, pdf.parent)
+    wait_until(lambda: bool(lines(pdf, "in-embed")))
+    assert process.pid
+
+    for _ in range(2):
+        os.kill(process.pid, signal.SIGINT)
+        process.join(1)
+
+    assert process.exitcode == 1
+    assert "free again after 5 minutes" in capfd.readouterr().err
 
 
 def test_two_workers_never_share_a_job(db: Engine, tmp_path: Path) -> None:

@@ -4,7 +4,7 @@ import base64
 import io
 import random
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -12,7 +12,8 @@ from typing import Any
 import pypdfium2
 from sqlalchemy import Connection, RowMapping, text
 
-from filinglens.manifest import pdf_path
+from filinglens.errors import ManifestError
+from filinglens.manifest import hash_pdf, pdf_path
 from filinglens.types import BBox
 
 COLUMNS = (
@@ -69,14 +70,18 @@ GROUP BY flag, ROLLUP (c.symbol)
 ORDER BY count(*) DESC, flag
 """)
 
+# Every filing that is not stored and that nobody works on, also if no error was recorded for it.
 _FAILURES = text("""
-SELECT DISTINCT ON (d.doc_key) d.doc_key, j.error_code, j.error_message
-FROM documents d JOIN ingestion_jobs j ON j.document_id = d.id
-    JOIN companies c ON c.id = d.company_id
-WHERE j.status = 'failed' AND j.index_fingerprint = :fingerprint
-    AND d.index_fingerprint IS DISTINCT FROM :fingerprint
-    AND c.symbol = coalesce(:symbol, c.symbol)
-ORDER BY d.doc_key, j.id DESC
+SELECT d.doc_key, j.error_code || ': ' || j.error_message AS error
+FROM documents d LEFT JOIN LATERAL (
+    SELECT * FROM ingestion_jobs
+    WHERE document_id = d.id AND index_fingerprint = :fingerprint
+    ORDER BY id DESC LIMIT 1
+) j ON j.status = 'failed'
+WHERE d.doc_key = ANY(:doc_keys) AND d.index_fingerprint IS DISTINCT FROM :fingerprint
+    AND NOT EXISTS (SELECT FROM ingestion_jobs a
+        WHERE a.document_id = d.id AND a.status IN ('queued', 'running'))
+ORDER BY d.doc_key
 """)
 
 # The profit and loss statement with the most numbers is the main one, not a summary of it.
@@ -91,7 +96,7 @@ ORDER BY c.symbol, t.id
 """)
 
 _ONE_TABLE = text("""
-SELECT c.symbol, d.doc_key, t.*,
+SELECT c.symbol, d.doc_key, d.sha256, t.*,
     (SELECT count(*) FROM extracted_tables o WHERE o.document_id = t.document_id
         AND o.page_no = t.page_no AND o.table_index <= t.table_index) AS table_no
 FROM extracted_tables t JOIN documents d ON d.id = t.document_id
@@ -124,10 +129,10 @@ def stats(connection: Connection) -> str:
     )
 
 
-def failures(connection: Connection, fingerprint: str, symbol: str | None = None) -> list[str]:
-    """Why filings are not stored with these settings."""
-    rows = connection.execute(_FAILURES, {"fingerprint": fingerprint, "symbol": symbol})
-    return [f"{doc_key}: {code}: {message}" for doc_key, code, message in rows]
+def failures(connection: Connection, fingerprint: str, doc_keys: Collection[str]) -> list[str]:
+    """Which of these filings are not stored with these settings, and why."""
+    rows = connection.execute(_FAILURES, {"fingerprint": fingerprint, "doc_keys": list(doc_keys)})
+    return [f"{doc_key}: {error or 'not stored with these settings'}" for doc_key, error in rows]
 
 
 def sample_tables(connection: Connection, seed: int, pdf_dir: Path, out: Path) -> int:
@@ -170,7 +175,10 @@ def _table_section(connection: Connection, table_id: int, why: str, pdf_dir: Pat
     )
     lines = "".join(map(_value_line, values))
     box = BBox(**table["bbox"])
-    with pypdfium2.PdfDocument(pdf_path(table["doc_key"], pdf_dir)) as pdf:
+    path = pdf_path(table["doc_key"], pdf_dir)
+    if hash_pdf(path) != table["sha256"]:
+        raise ManifestError(f"{path} is not the file that was stored")
+    with pypdfium2.PdfDocument(path) as pdf:
         page = PageImage(pdf, table["page_no"], f"t{table_id}")
     view = BBox(box.l - 10, max(0, box.t - 60), box.r + 10, box.b + 10)
     heads = "".join(

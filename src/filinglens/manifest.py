@@ -140,7 +140,7 @@ def check(manifest: Path, pdf_dir: Path, *, write_hashes: bool = False) -> Check
     for line, row in rows:
         path = pdf_path(row.doc_key, pdf_dir)
         try:
-            actual = _hash_pdf(path)
+            actual = hash_pdf(path)
         except OSError as exc:
             result.errors.append(f"line {line}: cannot read {path}: {exc.strerror}")
         except ManifestError as exc:
@@ -283,7 +283,7 @@ def _cross_row_errors(rows: _Rows) -> list[str]:
     return errors
 
 
-def _hash_pdf(path: Path) -> str:
+def hash_pdf(path: Path) -> str:
     with path.open("rb") as file:
         if file.read(5) != b"%PDF-":
             raise ManifestError(f"{path} is not a PDF")

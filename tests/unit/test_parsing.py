@@ -315,10 +315,11 @@ def test_an_unreadable_file_is_a_permanent_error(tmp_path: Path, kind: str) -> N
 
 def test_a_file_only_docling_cannot_read_is_a_permanent_error(tmp_path: Path) -> None:
     result = docling_result(
-        document(), ConversionStatus.FAILURE, [], [(None, "bad fonts")], valid=False
+        document(), ConversionStatus.FAILURE, [], [(None, "Secret mangoes\0")], valid=False
     )
 
-    with pytest.raises(UnreadablePdfError, match="docling cannot read it: bad fonts"):
+    # Without docling's own message, which can quote the filing.
+    with pytest.raises(UnreadablePdfError, match=r"^fakeco\.pdf: docling cannot read it$"):
         parse_with(result, write_pdf(tmp_path / "fakeco.pdf", "Fake text"), 1)
 
 
@@ -334,9 +335,9 @@ def test_a_pdf_whose_pages_docling_would_number_wrongly_is_rejected(tmp_path: Pa
 
 
 def test_a_docling_crash_on_a_readable_file_is_not_permanent(tmp_path: Path) -> None:
-    result = docling_result(document(), ConversionStatus.FAILURE, [1], [(None, "no memory")])
+    result = docling_result(document(), ConversionStatus.FAILURE, [1], [(None, "Secret mangoes")])
 
-    with pytest.raises(ParseCrashedError, match="docling stopped: no memory"):
+    with pytest.raises(ParseCrashedError, match=r"^fakeco\.pdf: docling stopped$"):
         parse_with(result, write_pdf(tmp_path / "fakeco.pdf", "Fake text"), 1)
 
 

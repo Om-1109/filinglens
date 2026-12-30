@@ -20,7 +20,7 @@ from typing import Protocol
 
 from pydantic import TypeAdapter, ValidationError
 
-from filinglens.config import ParseOptions, Settings, parse_fingerprint
+from filinglens.config import LOG_FORMAT, ParseOptions, Settings, parse_fingerprint
 from filinglens.errors import (
     OverLimitError,
     ParseCrashedError,
@@ -28,9 +28,11 @@ from filinglens.errors import (
     ParseTimeoutError,
     PdfChangedError,
     PermanentError,
+    ProgramChangedError,
     TemporaryError,
     TooManyFailedPagesError,
     UnreadablePdfError,
+    place,
 )
 from filinglens.pdftext import page_count
 from filinglens.types import ParsedDocument, ParsedPage
@@ -75,7 +77,7 @@ def parse_document(
     load_parser: LoadParser = load_docling,
     beat: Callable[[], None] = lambda: None,
 ) -> ParsedDocument:
-    """Return every page of the PDF. Raise a PermanentError or a TemporaryError.
+    """Return every page of the PDF. Raise a PermanentError, TemporaryError or ProgramChangedError.
 
     `beat` is called several times a second. An exception from it ends the child too.
     """
@@ -185,17 +187,28 @@ def _child(
     _die_with_parent(parent_pid)
     # Ctrl+C in a terminal reaches this process too. The parent decides what happens then.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    # Only our own lines: docling logs its errors too, and they can quote the filing.
+    handler = logging.StreamHandler()
+    handler.addFilter(logging.Filter("filinglens"))
+    logging.basicConfig(format=LOG_FORMAT, handlers=[handler])
     try:
+        # This process has read the code from the disk again. Pages that other code has parsed
+        # must not be saved under the fingerprint of the parent.
+        if parse_fingerprint(options) != folder.name:
+            raise ProgramChangedError(
+                "the program or a library was changed while this command was running,"
+                " so start it again"
+            )
         sender.send(
             _parse_missing_windows(
                 sender, pdf, expected_sha256, options, settings, folder, download, load_parser
             )
         )
-    except (PermanentError, TemporaryError) as error:
+    except (PermanentError, TemporaryError, ProgramChangedError) as error:
         sender.send(error)
     except Exception as error:
         # Not sent as it is: the parent would have to import docling to read its error classes.
-        sender.send(ParseCrashedError(f"{pdf.name}: {type(error).__name__}: {error}"[:500]))
+        sender.send(ParseCrashedError(f"{pdf.name}: {type(error).__name__} {place(error)}"))
 
 
 def _die_with_parent(parent_pid: int) -> None:
