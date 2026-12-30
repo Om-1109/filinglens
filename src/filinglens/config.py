@@ -44,6 +44,7 @@ class Settings(BaseSettings):
 # "main" and the table model from tag v2.3.0, and both can move.
 LAYOUT_MODEL = ("docling-project/docling-layout-heron", "8f39ad3c0b4c58e9c2d2c84a38465abf757272d8")
 TABLE_MODEL = ("docling-project/docling-models", "fc0f2d45e2218ea24bce5045f58a389aed16dc23")
+EMBEDDING_MODEL = ("BAAI/bge-small-en-v1.5", "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a")
 
 # Raise it when a code change alters what a parsed page holds: old cache files are then unused.
 PARSE_CODE_VERSION = 1

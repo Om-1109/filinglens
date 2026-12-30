@@ -564,3 +564,61 @@ None of this was changed, because the rules were frozen. It is a list for later 
 - **Wide tables over 13 to 26 columns** without a header that docling knows are unchecked as a whole
   (pages 293-295 and 385-388).
 - **Two swapped headings** can be missed if one of them is printed on two lines (pages 391 and 392).
+
+## Chunks (step 7, 2026-12-30)
+
+`uv run python scripts/chunk_report.py DOC_KEY` cuts a parsed report into chunks and checks them.
+A chunk is a piece of one page. What is embedded is its prefix and its text, at most 450 tokens
+together, special tokens included.
+
+| | infy-ar-fy2026 | hdfcbank-ar-fy2026 |
+|---|---|---|
+| Pages | 383 | 629 |
+| Chunks | 1,737 | 2,555 |
+| of text | 1,173 | 1,987 |
+| of tables | 564 | 568 |
+| Time, without parsing | 1.3 s | 1.7 s |
+| `page.text[char_start:char_end] == content` | 1,737 of 1,737 | 2,555 of 2,555 |
+| Token count right and at most 450 | 1,737 of 1,737 | 2,555 of 2,555 |
+| Tokens of the body text | 269,054 | 378,729 |
+| Tokens of the body text in a chunk | 269,054 | 378,729 |
+| Pages without a chunk | 1 (page 1, no text) | 1 (page 628, no text) |
+
+Tokens per chunk, prefix included:
+
+| | Median | Mean | 10% are below | 10% are above | Longest |
+|---|---|---|---|---|---|
+| infy-ar-fy2026, text | 111 | 155 | 33 | 383 | 450 (page 5) |
+| infy-ar-fy2026, tables | 194 | 223 | 82 | 418 | 450 |
+| hdfcbank-ar-fy2026, text | 108 | 147 | 29 | 349 | 450 (page 192) |
+| hdfcbank-ar-fy2026, tables | 196 | 225 | 93 | 403 | 450 |
+
+- 73 (infy-ar-fy2026) and 82 (hdfcbank-ar-fy2026) table chunks are not the first one of their table.
+  Tables are cut before a title if the chunk is at least half full then. 1 and 2 chunks still have
+  rows whose known title stands only in the chunk before. For 22 and 35 the page does not show
+  whether they do.
+- Reading order: docling returned 1,084 and 1,188 pairs of blocks with the lower one first, though
+  both stand in the same columns, on 52 and 73 pages. The repair leaves 366 and 314, on 18 and 24
+  pages, nearly all of them with charts, diagrams or panels. It turned round 16 pairs that were right, on pages 92 and 131
+  of infy-ar-fy2026, two diagrams. The 10 pages printed sideways are not counted.
+- White space and control characters give no token, so "every token is in a chunk" means that every
+  letter, digit and sign of the text is in exactly one chunk.
+
+### Known limits
+
+- docling does not say which heading is above which. The path has only the headings printed right
+  after each other, so an outer heading can be missing.
+- The reading order is still wrong on some pages with several columns, for example on pages 205, 206
+  and 268-272 of infy-ar-fy2026, and it goes across the two halves of its 31 double-width pages. The
+  text of a chart can get the heading of the chart beside it.
+- The rupee sign is "`" in the text of both PDFs, and so in the chunks. A search for the sign itself
+  finds nothing.
+- If the headings change inside a chunk of a table, "Columns:" has the first ones only. The new
+  headings are in the text of the chunk.
+- A row that is too long is cut between its cells. The later pieces have the label of the row, which
+  says little if it is only a serial number.
+- In a call transcript, words belong to the last heading. If docling marks only some speakers as
+  headings, a chunk can have the name of the wrong speaker. No transcript was tested with docling.
+- Tables of contents and signature blocks are chunks like all others. A table of contents has the flag
+  document_index, so a search can leave it out. The flag signature_block is not safe enough for that.
+- Many chunks are short: a tenth of the text chunks has at most 33 and 29 tokens.

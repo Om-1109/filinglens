@@ -13,6 +13,7 @@ dependencies = [
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
     "pypdfium2>=5.16.1",
+    "sentence-transformers>=6.3.0",
     "sqlalchemy>=2.1.10",
     "torch>=2.16.0",
     "torchvision>=0.29.2",
@@ -91,7 +92,7 @@ warn_required_dynamic_aliases = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["scripts"]
+pythonpath = ["scripts", "tests/unit"]
 addopts = ["--strict-markers", "--strict-config", "-ra"]
 markers = [
   "slow: uses real docling and the bge model (downloads, minutes)",

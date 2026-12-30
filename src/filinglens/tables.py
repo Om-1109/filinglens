@@ -122,6 +122,7 @@ class InterpretedTable:
     unit_multiplier: Decimal | None
     basis: Basis
     basis_raw: str | None
+    header_rows: frozenset[int]
     values: tuple[InterpretedValue, ...]
 
     @property
@@ -160,6 +161,7 @@ def interpret_tables(
                 unit_multiplier=known_unit.multiplier if known_unit else None,
                 basis=basis,
                 basis_raw=basis_raw,
+                header_rows=frozenset(reader.header_rows),
                 values=tuple(values),
             )
         )
@@ -339,7 +341,7 @@ class _TableReader:
         self._flags: set[str] = set()
         self._amounts = self._find_amounts()
         self._maybe_years: set[int] = set()
-        self._header_rows = self._find_header_rows()
+        self.header_rows = self._find_header_rows()
         self._headings = {row: found for row in self._rows if (found := self._headings_in(row))}
         self._headers: dict[tuple[int, int, int], list[TableCell]] = {}
         # The amounts of the table; the first column has labels.
@@ -405,7 +407,7 @@ class _TableReader:
         return sorted(self._flags)
 
     def values(self, table_unit: Unit | None) -> list[InterpretedValue]:
-        if not any(cell.col for row in self._header_rows for cell in self._rows[row]):
+        if not any(cell.col for row in self.header_rows for cell in self._rows[row]):
             self._flags.add("no_header")
         if any(len(cells) > 1 for cells in self._at.values()):
             self._flags.add("overlapping_cells")
@@ -579,7 +581,7 @@ class _TableReader:
             head
             for head in self._rows[row]
             # A marked cell beside a label is a lost piece of the header; alone, a section.
-            if (row in self._header_rows or (head.is_column_header and len(self._rows[row]) > 1))
+            if (row in self.header_rows or (head.is_column_header and len(self._rows[row]) > 1))
             and head not in self._amounts
         ]
 
@@ -602,7 +604,7 @@ class _TableReader:
         """The nearest header rows above a row that follow each other."""
         block: list[int] = []
         for above in range(row - 1, -1, -1):
-            if above in self._header_rows:
+            if above in self.header_rows:
                 block.insert(0, above)
             elif block:
                 break
@@ -636,7 +638,7 @@ class _TableReader:
     def _find_lines(self) -> list["_Line"]:
         """The rows below the header. A label that docling cut in two is one line."""
         result: list[_Line] = []
-        rows = [row for row in sorted(self._rows) if row not in self._header_rows]
+        rows = [row for row in sorted(self._rows) if row not in self.header_rows]
         pending: tuple[TableCell, ...] = ()  # the first line of a label that is cut
         for row, below in zip_longest(rows, rows[1:]):
             cells = (*pending, *self._label_cells(row))
@@ -764,7 +766,7 @@ class _TableReader:
             cell
             for cell in dict.fromkeys(cells)
             # A wide cell that starts in the column of serial numbers is a section title.
-            if cell.row not in self._header_rows and not self._is_reference(cell)
+            if cell.row not in self.header_rows and not self._is_reference(cell)
         ]
 
     def _find_value_cells(self, row: int) -> list[TableCell]:
@@ -779,7 +781,7 @@ class _TableReader:
     def _is_broken_value(self, cell: TableCell) -> bool:
         """Such as "45 days" or "1OO" in a column of values."""
         return (
-            cell.row not in self._header_rows
+            cell.row not in self.header_rows
             and _LIKE_A_NUMBER.match(cell.text.strip()) is not None
             and len(cell.text.split()) <= 3
             and self._is_in_column_of_values(cell)
