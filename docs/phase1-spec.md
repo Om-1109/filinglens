@@ -153,9 +153,10 @@ Fingerprints (sha256 of canonical JSON, computed, never typed by hand)
   identity of its model files: commit hash, or sha256 of each file if there is none.
   Cache key together with the file sha256. It also holds the versions of docling-core,
   docling-ibm-models, docling-parse, opencv-python-headless, pypdfium2, torch, torchvision and
-  transformers, which read the PDF or run the models.
+  transformers, which read the PDF or run the models, and the tolerance for boxes at the page edge.
 - index_fingerprint: parse_fingerprint, table and chunk settings, embedding model
-  name + revision, INDEX_CODE_VERSION.
+  name + revision, INDEX_CODE_VERSION, and the versions of sentence-transformers and tokenizers.
+  The settings are read from the modules: every public number written in capitals.
 - Skip a document when its stored index_fingerprint matches. A second ingest run
   must add 0 rows to every table, including ingestion_jobs.
 
@@ -177,8 +178,8 @@ Parsing
 - Child memory = VmRSS + VmSwap. RSS alone looks small once pages are swapped out.
 - Memory limit: FILINGLENS_PARSE_MEMORY_LIMIT_MB, default 6144. Budget for an 11 GB
   machine (10.7 usable): child 6, Postgres 1, worker with bge 1, system and Docker
-  1.5, spare 1.2. Step 4 measured a child peak of 2.7 GB on a 383-page report; the
-  worker is an estimate until step 8 measures it.
+  1.5, spare 1.2. Measured: a child peak of 2.7 GB on a 383-page report (step 4) and 3.6 GB
+  on a 629-page one (step 6), and 0.9 GB for the worker with bge (step 8).
 - Other limits, all settings: 900 s without a finished window, 200 MB, 2,000 pages.
 - The first download of the models (about 500 MB) is not timed, because its speed depends on
   the network. A stopped download goes on in the same folder at the next try.
@@ -314,7 +315,9 @@ Embeddings
 - BAAI/bge-small-en-v1.5, pinned to a revision hash, 384 dims, normalized,
   batched, on CPU. No instruction prefix on passages.
 - Raise an error on over-long input. Never allow silent truncation.
-- After models are downloaded, run with HF_HUB_OFFLINE=1.
+- The model is loaded from a local folder that is named after its commit, with
+  local_files_only=True, so a run never asks the network. A slow test blocks the network.
+- Texts of similar length are embedded together: a batch is padded to its longest text.
 
 Transactions
 - Parse, chunk and embed with NO transaction open.

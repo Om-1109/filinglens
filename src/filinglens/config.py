@@ -13,6 +13,8 @@ from typing import Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from filinglens import quality
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -80,6 +82,7 @@ def parse_fingerprint(options: ParseOptions) -> str:
         "models": [LAYOUT_MODEL, TABLE_MODEL],
         "tables": options.table_mode,
         "window_pages": options.window_pages,
+        "box_tolerance_pt": quality.BOX_TOLERANCE_PT,  # a page with a box further out has failed
         "ocr": False,  # deferred; written out so that adding it later leaves other files valid
         "packages": {name: version(name) for name in packages},
     }
